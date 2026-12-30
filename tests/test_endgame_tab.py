@@ -207,6 +207,21 @@ class EndgameTabTest(unittest.TestCase):
         tab._sync_matrix_options()
         self.assertEqual(tuple(box.value() for box in boxes), (4, 1000, 2))
 
+    def test_matrix_order_option(self):
+        """自动矩阵「按 boss 抗性排顺序」: 存在矩阵任务的设置里, 没设过是关; 全自动分析时藏起来(本来就会按模型排)。"""
+        from types import SimpleNamespace
+        from src.task.MatrixTask import MatrixTask
+        tab = self.make_tab()
+        task = SimpleNamespace(config={MatrixTask.CONFIG_ORDER_RESIST: True}, info={})
+        tab._task_of = lambda cls: task if cls is MatrixTask else None
+        tab._sync_matrix_options()
+        self.assertTrue(tab.matrix_order_check.isChecked())
+        tab.matrix_order_check.setChecked(False)
+        self.assertFalse(task.config[MatrixTask.CONFIG_ORDER_RESIST])
+        task.config = {}
+        tab._sync_matrix_options()
+        self.assertFalse(tab.matrix_order_check.isChecked())
+
     def test_style_per_mode(self):
         """打法每个本各选各的: 全自动分析的配队表不看手选(手选的留着, 换回按配队表又用上), 点格子不开选人面板,
         「全部改回自动」、矩阵加队藏起来; 自动打那张卡的说明跟着换, 全自动分析的矩阵才有「打差了重打」。"""

@@ -743,13 +743,15 @@ def _reserve_manual_picks(sub, number, pools, fatigue, banned, rover_form, remai
 
 
 def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=None, preferred=(),
-                avoid_resist=True, remaining=None, state=None, strong_first=False):
+                avoid_resist=True, remaining=None, state=None, strong_first=False, order_state=None):
     """这一队上谁。pools: planner.candidate_pools 的结果; fatigue: {类名: 剩余疲劳}; resisted: 怪抗的属性;
     banned: 列表里找不到的人; preferred: 先在这几队里挑(稳态协议配队表排好的 3 队, 按顺序);
     remaining: 算上这队还要打几队(定了队数、「最多打几队」时), 只在最强的这么多支里按出场顺序挑; None = 打到疲劳用完。
     出场顺序: 奇点扩张命座低的先上, 稳态协议强的先上。
     state: matrix_model.MatrixState(读到了这期的 5 只怪和现在的进度): 奇点扩张自动挑的队按出分模型排先后
     (看后面几只怪的抗性、推荐体系, 见 matrix_model), 不再只看眼前这只怪的抗性; 同一个主C有几支标准队的也按它定用哪支。
+    order_state: 按配队表打奇点扩张、又开了「按boss抗性排顺序」时给的 MatrixState: 不换队(队和手选的格子照配队表),
+    只把配队表排好的几队按出分模型排先后(看这期剩下的怪、抗性和推荐体系)。
     strong_first: 总积分到某个数就停(MatrixTask「到多少分停」): 强的先上(有模型按从现在估的分, 没有按配队表的强弱)。
     返回 (MatrixJob 或 None, 说明)。"""
     notes = []
@@ -778,6 +780,14 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
     if not usable:
         notes.append('剩下的人凑不出内置代码的队' if native else '剩下的人凑不出队')
         return None, tuple(notes)
+    if order_state is not None and sub == MATRIX_SINGULARITY and planned and usable is groups[-1]:
+        try:  # 按配队表 + 按boss抗性排顺序: 队照配队表, 只拿出分模型排这几队的先后
+            ordered, model_notes = order_candidates(planned, order_state, pools.roster, strongest=strong_first)
+        except Exception as e:  # noqa: BLE001 模型出错不能耽误打本: 照命座低的先上挑
+            notes.append(f'出分模型出错({e}), 照命座低的先上挑')
+        else:
+            notes.extend(model_notes)
+            return MatrixJob(sub, number, ordered[0], notes=tuple(notes)), tuple(notes)
     if state is not None and sub == MATRIX_SINGULARITY and planned and usable is groups[-1]:
         try:
             check = compare_lineups(planned, pools, fatigue, banned, rover_form, remaining, state)

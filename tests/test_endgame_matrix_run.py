@@ -254,6 +254,32 @@ class ChooseTeamTest(unittest.TestCase):
         self.assertIs(job3.candidate, ELEC)
         self.assertTrue(job3.manual)
 
+    def test_order_state_reorders_the_same_teams(self):
+        """按配队表 + 「按boss抗性排顺序」: 队照配队表(不换队), 只把排好的几队交给出分模型排先后;
+        没给 order_state 还是命座低、分低的先上。"""
+        roster = Roster()
+        for name in FIRE.members + ICE.members + ELEC.members:
+            roster.set_owned(name)
+        for form in list(roster.rover_forms):
+            roster.set_rover_form(form, False)
+        live = Pools(ranked=[FIRE, ICE, ELEC], natives=[], manual={}, roster=roster, options=PlanOptions())
+        calls = []
+
+        def order(planned, state, roster=None, strongest=False):
+            calls.append((list(planned), state, roster, strongest))
+            return list(reversed(planned)), ('模型排的先后',)
+
+        with mock.patch('src.endgame.matrix_run.order_candidates', side_effect=order):
+            job, notes = choose_team(MATRIX_SINGULARITY, 1, live, {}, remaining=3, order_state='STATE')
+            plain, _notes = choose_team(MATRIX_SINGULARITY, 1, live, {}, remaining=3)
+            choose_team(MATRIX_SINGULARITY, 1, live, {}, remaining=3, strong_first=True, order_state='STATE')
+        self.assertEqual({id(c) for c in calls[0][0]}, {id(FIRE), id(ICE), id(ELEC)})
+        self.assertEqual(calls[0][1:], ('STATE', roster, False))
+        self.assertTrue(calls[1][3])  # 「总积分到多少分停」的强的先上照传
+        self.assertIs(plain.candidate, ELEC)  # 原样: 命座一样, 分低的先上
+        self.assertIs(job.candidate, FIRE)  # 模型把顺序倒过来了
+        self.assertIn('模型排的先后', notes)
+
     def test_native_pick(self):
         job, _notes = self.choose(manual={sing(1): NATIVE_PICK})
         self.assertIs(job.candidate, HAVOC)
@@ -767,7 +793,8 @@ class SetupTeamTest(unittest.TestCase):
         task = SimpleNamespace(
             sub=MATRIX_SINGULARITY, auto=False, pools=pools(), fatigue={}, banned=set(), rover_form=None, scanned=True,
             planned={}, config=level_config(low=low, **{MatrixTask.CONFIG_RESIST: True}),
-            CONFIG_RESIST=MatrixTask.CONFIG_RESIST, name='自动矩阵', levels=dict(levels or {}), chosen=(),
+            CONFIG_RESIST=MatrixTask.CONFIG_RESIST, CONFIG_ORDER_RESIST=MatrixTask.CONFIG_ORDER_RESIST,
+            name='自动矩阵', levels=dict(levels or {}), chosen=(),
             **LEVEL_ATTRS,
             read_page=lambda: Page(PAGE_TEAM), info_set=lambda *args: None,
             log_info=lambda message: calls.append(('log', message)),
@@ -839,6 +866,25 @@ class SetupTeamTest(unittest.TestCase):
             with mock.patch('src.task.MatrixTask.choose_team', side_effect=spy):
                 self.assertIs(MatrixTask.setup_team(task, 1).candidate, ICE)
             self.assertEqual(seen, [state if auto else None])
+
+    def test_plan_style_can_order_by_model_when_option_on(self):
+        """按配队表 + 开了「按boss抗性排顺序」: 读到的 MatrixState 只当 order_state 给(排先后), state 还是 None
+        (不按全自动分析挑队); 没开就两个都不给。"""
+        state = object()
+        for on in (False, True):
+            task, _calls = self.make([(True, '', False, {})])
+            task.auto, task.matrix_state = False, lambda info: state
+            task.config[MatrixTask.CONFIG_ORDER_RESIST] = on
+            task.CONFIG_ORDER_RESIST = MatrixTask.CONFIG_ORDER_RESIST
+            seen = []
+
+            def spy(*args, **kwargs):
+                seen.append((kwargs.get('state'), kwargs.get('order_state')))
+                return choose_team(*args, **{**kwargs, 'state': None, 'order_state': None})
+
+            with mock.patch('src.task.MatrixTask.choose_team', side_effect=spy):
+                self.assertIs(MatrixTask.setup_team(task, 1).candidate, ICE)
+            self.assertEqual(seen, [(None, state if on else None)])
 
     def test_gives_up(self):
         task, calls = self.make([(False, '点卡没进队', False, {})])

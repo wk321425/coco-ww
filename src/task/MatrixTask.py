@@ -256,6 +256,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     CONFIG_BUFF = '增幅回路选第几个'
     CONFIG_MAX = '最多打几队'
     CONFIG_RESIST = '避开怪抗的属性'
+    CONFIG_ORDER_RESIST = '按boss抗性排顺序'
     CONFIG_REHEARSAL = '只编队不开打'
     CONFIG_SHOTS = '存过程截图'
     CONFIG_LEVEL = '低于几级算没练'
@@ -293,6 +294,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.CONFIG_BUFF: 1,
             self.CONFIG_MAX: 0,
             self.CONFIG_RESIST: True,
+            self.CONFIG_ORDER_RESIST: False,
             self.CONFIG_REHEARSAL: False,
             self.CONFIG_SHOTS: False,
             self.CONFIG_LEVEL: FULL_LEVEL,
@@ -310,6 +312,8 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.CONFIG_BUFF: '配队表里没单独选增幅的队用这个: 按从左到右的位置(1~4); 点不上就往后顺延',
             self.CONFIG_MAX: '0 = 打到疲劳用完',
             self.CONFIG_RESIST: '怪抗某个属性时, 先上主C不是这个属性的队',
+            self.CONFIG_ORDER_RESIST: '按配队表打奇点扩张时: 每队开打前按这期剩下的怪(抗性、推荐体系)估分排先后, '
+                                      '配队表里的队和手选的格子不变; 全自动分析本来就会排',
             self.CONFIG_REHEARSAL: '只给下一队编好队、选好增幅, 不点前往(先看编得对不对)',
             self.CONFIG_SHOTS: '每队的编队、结算画面存到 screenshots/matrix',
             self.CONFIG_LEVEL: '编队时读卡上自己练到几级, 低于这个算没练',
@@ -967,9 +971,11 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             return None
         if info.resisted:
             self.log_info(f'{label}: 怪抗{resist_zh(info.resisted)}')
-        state = self.matrix_state(info)
-        if not self.auto:
-            state = None  # 按配队表: 读到的只记下来给模型学, 挑队照原来的规矩
+        model_state = self.matrix_state(info)
+        state = model_state if self.auto else None  # 全自动分析: 挑队按模型; 按配队表: 读到的只记下来给模型学
+        order_state = None
+        if not self.auto and self.sub == MATRIX_SINGULARITY and self.config.get(self.CONFIG_ORDER_RESIST):
+            order_state = model_state  # 按配队表 + 按boss抗性排顺序: 只拿模型排先后, 队和手选的格子照配队表
         job, reason, recheck = None, '', 0
         for _attempt in range(4):
             filled = sum(1 for member in self.read_circles() if member is not None)
@@ -983,7 +989,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                                      self.rover_form, self.preferred(number),
                                      avoid_resist=bool(self.config.get(self.CONFIG_RESIST, True)),
                                      remaining=self.remaining_teams(index), state=state,
-                                     strong_first=bool(self.target_score()))
+                                     strong_first=bool(self.target_score()), order_state=order_state)
             if job is None:
                 reason = '; '.join(notes)
                 self.close_list()

@@ -1775,6 +1775,7 @@ class EndgameTab(CustomTab):
             label.setText(RUN_CAPTIONS[card_mode][mode_style(self.options, card_mode)])
         for widget in self.matrix_retry_widgets:
             widget.setVisible(is_auto(self.options, MODE_MATRIX))
+        self.matrix_order_check.setVisible(not is_auto(self.options, MODE_MATRIX))  # 全自动分析本来就会按模型排
 
     def _on_style_changed(self, label):
         """打法改的是当前这个本的; 配队表跟着重排(全自动分析不看手选, 深塔按怪的抗性排)。label 是下拉里显示的名字。"""
@@ -2547,6 +2548,12 @@ class EndgameTab(CustomTab):
         self.matrix_resist_check.toggled.connect(
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_RESIST, bool(value)))
         checks.addWidget(self.matrix_resist_check)
+        self.matrix_order_check = QCheckBox('按 boss 抗性排顺序')
+        self.matrix_order_check.setToolTip('按配队表打奇点扩张时: 每队开打前按这期剩下的怪(抗性、推荐体系)估分排先后, '
+                                          '不换队、不动手选的格子')
+        self.matrix_order_check.toggled.connect(
+            lambda value: self._set_matrix_option(MatrixTask.CONFIG_ORDER_RESIST, bool(value)))
+        checks.addWidget(self.matrix_order_check)
         self.matrix_rehearsal_check = QCheckBox('只编队不开打')
         self.matrix_rehearsal_check.setToolTip('只给下一队编好队、选好增幅, 不点前往, 不花疲劳')
         self.matrix_rehearsal_check.toggled.connect(
@@ -2620,7 +2627,7 @@ class EndgameTab(CustomTab):
     def _matrix_widgets(self):
         """最后一个是开始按钮(摆选项时不挡它的信号)。"""
         return (self.matrix_sub_combo, self.matrix_buff_box, self.matrix_max_box, self.matrix_target_box,
-                self.matrix_resist_check,
+                self.matrix_resist_check, self.matrix_order_check,
                 self.matrix_rehearsal_check, self.matrix_shots_check, self.matrix_retry_box, self.matrix_luck_box,
                 self.matrix_coco_box, self.matrix_level_box, self.matrix_low_combo, self.matrix_template_edit,
                 self.matrix_button)
@@ -2649,6 +2656,7 @@ class EndgameTab(CustomTab):
                 target = 0
             self.matrix_target_box.setValue(target)
             self.matrix_resist_check.setChecked(bool(config.get(MatrixTask.CONFIG_RESIST, True)))
+            self.matrix_order_check.setChecked(bool(config.get(MatrixTask.CONFIG_ORDER_RESIST, False)))
             self.matrix_rehearsal_check.setChecked(bool(config.get(MatrixTask.CONFIG_REHEARSAL, False)))
             self.matrix_shots_check.setChecked(bool(config.get(MatrixTask.CONFIG_SHOTS, False)))
             try:
