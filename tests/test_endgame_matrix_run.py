@@ -231,6 +231,29 @@ class ChooseTeamTest(unittest.TestCase):
         self.assertFalse(any_team_left(live, spent))
         self.assertIsNone(choose_team(MATRIX_SINGULARITY, 3, live, spent)[0])
 
+    def test_manual_picks_are_reserved_when_teams_are_limited(self):
+        """按配队表定了队数(打满就停)又有手选的格子: 每队现排前先把后面手选队的人留出来、名额也扣掉。
+        12-30 实机: 配队表 7 队(第 5、7 队手选), 第一队该是穗穗/洛瑟菈/绯雪, 实际第一队成了凑数队。"""
+        roster = Roster()
+        for name in FIRE.members + ICE.members + ELEC.members:
+            roster.set_owned(name)
+        for form in list(roster.rover_forms):
+            roster.set_rover_form(form, False)
+        live = Pools(ranked=[FIRE, ICE, ELEC], natives=[], manual={sing(3): ELEC}, roster=roster,
+                     options=PlanOptions())
+        # 手选的 ELEC 在最后一队: 前两队只能是 ICE、FIRE(分低的先上), 不能先把 ELEC 的人用掉
+        job, notes = choose_team(MATRIX_SINGULARITY, 1, live, {}, remaining=3)
+        self.assertIs(job.candidate, ICE)
+        self.assertEqual(notes, ())
+        fatigue = {}
+        spend(fatigue, job.order)
+        job2, _notes = choose_team(MATRIX_SINGULARITY, 2, live, fatigue, remaining=2)
+        self.assertIs(job2.candidate, FIRE)
+        spend(fatigue, job2.order)
+        job3, _notes = choose_team(MATRIX_SINGULARITY, 3, live, fatigue, remaining=1)
+        self.assertIs(job3.candidate, ELEC)
+        self.assertTrue(job3.manual)
+
     def test_native_pick(self):
         job, _notes = self.choose(manual={sing(1): NATIVE_PICK})
         self.assertIs(job.candidate, HAVOC)

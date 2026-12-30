@@ -710,6 +710,38 @@ def _avoid(candidates, resisted):
                  if team_element(candidate.members, candidate.entry.rover_form) not in resisted), None)
 
 
+def _reserve_manual_picks(sub, number, pools, fatigue, banned, rover_form, remaining):
+    """按配队表打、这个位置之后还有用户指定了人的格子: 先把他们的人留出来(每人扣一份还能上的次数),
+    「还要打几队」里也把这些格子的名额先扣掉。-> (留完人的疲劳, 自动队还排几队)。
+
+    每队现排(planned_now)只知道还要打几队, 看不到配队表里后面有几格是手选的: 不先留人的话自动队会把手选队的人
+    先用掉; 队数不扣的话还会为了凑满队数多排凑数队(凑数分低, 按出场顺序排在最前面)。
+    12-30 实机: 配队表 7 队、第 5/7 队手选, 第一队排的是穗穗/洛瑟菈/绯雪, 打的时候第一队成了凑数队。"""
+    if not pools.manual:
+        return fatigue, remaining
+    prefix = slot_id((MODE_MATRIX, sub, ''))
+    last = number + remaining - 1 if remaining is not None else None
+    left, auto_remaining = dict(fatigue), remaining
+    for slot, candidate in pools.manual.items():
+        if not slot.startswith(prefix) or not slot[len(prefix):].isdigit():
+            continue
+        index = int(slot[len(prefix):])
+        if index <= number or (last is not None and index > last):
+            continue
+        if candidate is None:  # 这格没挑成, 到时候自动补一队
+            continue
+        if isinstance(candidate, str):  # 「原代码」: 到时候从内置队里挑, 这里只知道占一格
+            if candidate == NATIVE_PICK and auto_remaining is not None:
+                auto_remaining -= 1
+            continue
+        if can_field(candidate, left, banned, rover_form):
+            for name in candidate.members:
+                left[name] = left.get(name, 1) - 1
+            if auto_remaining is not None:
+                auto_remaining -= 1
+    return left, max(0, auto_remaining) if auto_remaining is not None else None
+
+
 def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=None, preferred=(),
                 avoid_resist=True, remaining=None, state=None, strong_first=False):
     """这一队上谁。pools: planner.candidate_pools 的结果; fatigue: {类名: 剩余疲劳}; resisted: 怪抗的属性;
@@ -735,7 +767,10 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
     if native:  # 和配队表一样只在内置标准队里挑(凑不出就空着)
         groups = [[candidate for candidate in pools.natives if can_field(candidate, fatigue, banned, rover_form)]]
     else:
-        planned, rest = planned_now(pools, fatigue, banned, rover_form, remaining,
+        auto_remaining = remaining
+        if state is None and sub == MATRIX_SINGULARITY:  # 按配队表打(全自动分析不走这里): 后面手选的格子先留人
+            fatigue, auto_remaining = _reserve_manual_picks(sub, number, pools, fatigue, banned, rover_form, remaining)
+        planned, rest = planned_now(pools, fatigue, banned, rover_form, auto_remaining,
                                     low_first=sub != MATRIX_STABLE and not strong_first)
         groups = [[candidate for candidate in preferred if can_field(candidate, fatigue, banned, rover_form)],
                   planned + rest]
