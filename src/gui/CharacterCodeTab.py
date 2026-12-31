@@ -3,11 +3,12 @@ import json
 import re
 import threading
 from datetime import datetime
+from functools import cmp_to_key
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, Qt, QSize, QUrl, Signal
+from PySide6.QtCore import QCollator, QLocale, QPointF, QRect, Qt, QSize, QUrl, Signal
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QFontMetricsF, QIcon, QPainter, QPixmap, QTextCursor, QTextFormat, QTextLayout,
+    QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPixmap, QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QAbstractItemView, QGridLayout, QHBoxLayout,
@@ -73,6 +74,16 @@ STATE_DOT_SIZE = 14
 STATE_DOT_CORE_SIZE = 8
 STATE_DOT_HALO_ALPHA = 60
 TEAM_CODE_STATE_ROLE = Qt.UserRole + 1
+TEAM_ORDER_ROLE = Qt.UserRole + 2  # 三个类名, 主C在最前
+TEAM_NAMES_ROLE = Qt.UserRole + 3  # 和上面一一对应的界面语言名字
+TEAM_GROUP_START_ROLE = Qt.UserRole + 4  # 这一行换了主C, 上面画一条分隔线
+
+# 队伍列表一行的尺寸: 圆点 | 主C头像(大一号) 队友头像 x2 | 主C名 / 队友名
+TEAM_ROW_HEIGHT = 44
+TEAM_DIVIDER_HEIGHT = 9
+TEAM_MAIN_HEAD_SIZE = 38
+TEAM_MATE_HEAD_SIZE = 32
+TEAM_HEAD_GAP = 3
 
 
 def _state_colors(state):
@@ -86,58 +97,88 @@ def team_state_color(state):
     return QColor(dark if theme.is_dark() else light)
 
 
-def _text_middle_y(option, text_rect):
-    """Y of the middle of a full height glyph, laid out the way QCommonStyle lays out a
-    single line of item text: the line box is centered with integer math."""
-    layout = QTextLayout(option.text, option.font)
-    layout.beginLayout()
-    line = layout.createLine()
-    layout.endLayout()
-    top = text_rect.y() + int((text_rect.height() - int(line.height())) / 2)
-    glyph = QFontMetricsF(option.font).tightBoundingRect("中")
-    return top + line.ascent() + glyph.center().y()
-
-
 class TeamListDelegate(QStyledItemDelegate):
-    """Paints the code state dot of a team level with the middle of its name.
+    """队伍列表的一行: 代码状态圆点、三个头像、主C名(粗)和队友名(小灰字); 换主C的地方上面留一条分隔线。
 
-    An icon would be centered on the row, while the text lands up to two pixels lower
-    depending on the font and the scale factor, so the dot is painted here instead.
-    """
+    条目自己的文字还是「主C, 副C, 辅助」(队伍说明窗口和读屏用它), 这里不画出来。"""
 
-    def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        if index.data(TEAM_CODE_STATE_ROLE) is not None:
-            # keep the room of an icon in front of the name, paint() fills it
-            option.features |= QStyleOptionViewItem.HasDecoration
-            option.decorationSize = QSize(STATE_DOT_SIZE, STATE_DOT_SIZE)
+    def sizeHint(self, option, index):
+        divider = TEAM_DIVIDER_HEIGHT if index.data(TEAM_GROUP_START_ROLE) else 0
+        return QSize(100, TEAM_ROW_HEIGHT + divider)
 
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
-        super().paint(painter, option, index)
-        state = index.data(TEAM_CODE_STATE_ROLE)
-        if state is None:
-            return
         self.initStyleOption(opt, index)
+        opt.text = ""
+        text_color = opt.palette.color(QPalette.Text)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        if index.data(TEAM_GROUP_START_ROLE):
+            line = QColor(text_color)
+            line.setAlpha(40)
+            painter.fillRect(QRect(opt.rect.left() + 8, opt.rect.top() + TEAM_DIVIDER_HEIGHT // 2,
+                                   opt.rect.width() - 16, 1), line)
+            opt.rect.setTop(opt.rect.top() + TEAM_DIVIDER_HEIGHT)
+        # 选中、悬停的底色照旧交给主题画
         style = opt.widget.style() if opt.widget else QApplication.style()
-        icon_rect = style.subElementRect(QStyle.SE_ItemViewItemDecoration, opt, opt.widget)
-        text_rect = style.subElementRect(QStyle.SE_ItemViewItemText, opt, opt.widget)
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        rect = opt.rect
+        if opt.state & QStyle.State_Selected:
+            # 主题的选中底色很淡, 深色下几乎看不出来, 再盖一层浅蓝
+            selected = team_state_color(TEAM_CODE_MODE_IMPORT)
+            selected.setAlpha(45)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(selected)
+            painter.drawRoundedRect(rect.adjusted(2, 1, -2, -1), 6, 6)
+        self._paint_dot(painter, rect, index.data(TEAM_CODE_STATE_ROLE))
+        x = rect.left() + 13 + STATE_DOT_SIZE
+        for position, class_name in enumerate(index.data(TEAM_ORDER_ROLE) or ()):
+            size = TEAM_MATE_HEAD_SIZE if position else TEAM_MAIN_HEAD_SIZE
+            painter.drawPixmap(QPointF(x, rect.top() + (rect.height() - size) / 2),
+                               team_head_pixmap(class_name, size, widget=opt.widget))
+            x += size + TEAM_HEAD_GAP
+        self._paint_names(painter, opt, x + 6, text_color, index.data(TEAM_NAMES_ROLE) or ())
+        painter.restore()
+
+    @staticmethod
+    def _paint_dot(painter, rect, state):
         # snap the core onto device pixels so it stays crisp at any scale factor
         ratio = painter.device().devicePixelRatioF()
         radius = STATE_DOT_CORE_SIZE / 2
-        x = round((icon_rect.x() + icon_rect.width() / 2 - radius) * ratio) / ratio + radius
-        y = round((_text_middle_y(opt, text_rect) - radius) * ratio) / ratio + radius
+        x = round((rect.left() + 7 + STATE_DOT_SIZE / 2 - radius) * ratio) / ratio + radius
+        y = round((rect.top() + rect.height() / 2 - radius) * ratio) / ratio + radius
         color = team_state_color(state)
         halo = QColor(color)
         halo.setAlpha(STATE_DOT_HALO_ALPHA)
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         painter.setBrush(halo)
         painter.drawEllipse(QPointF(x, y), STATE_DOT_SIZE / 2, STATE_DOT_SIZE / 2)
         painter.setBrush(color)
         painter.drawEllipse(QPointF(x, y), radius, radius)
-        painter.restore()
+
+    @staticmethod
+    def _paint_names(painter, opt, x, color, names):
+        """左栏拉窄了就截断, 全名看悬停提示。"""
+        main_font = QFont(opt.font)
+        main_font.setBold(True)
+        mate_font = QFont(opt.font)
+        if mate_font.pixelSize() > 0:
+            mate_font.setPixelSize(max(10, mate_font.pixelSize() - 1))
+        else:
+            mate_font.setPointSizeF(max(7.0, mate_font.pointSizeF() - 0.75))
+        mate_color = QColor(color)
+        mate_color.setAlpha(160)
+        lines = [(names[0] if names else "", main_font, color), (" · ".join(names[1:]), mate_font, mate_color)]
+        heights = [QFontMetrics(font).height() for _text, font, _color in lines]
+        width = opt.rect.right() - x - 4
+        y = opt.rect.top() + (opt.rect.height() - sum(heights)) // 2
+        for (text, font, line_color), height in zip(lines, heights):
+            painter.setFont(font)
+            painter.setPen(line_color)
+            painter.drawText(QRect(x, y, width, height), Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine,
+                             QFontMetrics(font).elidedText(text, Qt.ElideRight, width))
+            y += height
 
 
 TEAM_DOT_CUSTOM = "custom"
@@ -227,6 +268,7 @@ def translate_ui(message):
             "Switch every team between imported and built in code": "在所有队伍的导入代码与内置代码之间一键切换",
             "Imported code is in effect": "生效代码：导入代码",
             "Built in code is in effect": "生效代码：内置代码",
+            "Search characters, e.g. {name}": "搜角色名，比如 {name}",
             "Never imported code, skipped by Switch All": "未导入过代码，切换全部时会跳过",
             "Reset this character to built in code for this team?": "将此角色在此队伍中重置为内置代码？",
             "The whole team's current code is now its imported code.": "整个队伍的当前代码已成为导入代码。",
@@ -280,6 +322,7 @@ def translate_ui(message):
             "Switch every team between imported and built in code": "在所有隊伍的匯入程式碼與內建程式碼之間一鍵切換",
             "Imported code is in effect": "生效程式碼：匯入程式碼",
             "Built in code is in effect": "生效程式碼：內建程式碼",
+            "Search characters, e.g. {name}": "搜尋角色名，例如 {name}",
             "Never imported code, skipped by Switch All": "未匯入過程式碼，切換全部時會跳過",
             "Reset this character to built in code for this team?": "將此角色在此隊伍中重設為內建程式碼？",
             "The whole team's current code is now its imported code.": "整個隊伍的目前程式碼已成為匯入程式碼。",
@@ -333,6 +376,7 @@ def translate_ui(message):
             "Switch every team between imported and built in code": "すべてのチームのインポートコードと組み込みコードを一括で切り替えます",
             "Imported code is in effect": "有効なコード：インポートしたコード",
             "Built in code is in effect": "有効なコード：組み込みコード",
+            "Search characters, e.g. {name}": "キャラ名で検索（例：{name}）",
             "Never imported code, skipped by Switch All": "コードをインポートしていないため、一括切り替えではスキップされます",
             "Reset this character to built in code for this team?": "このキャラクターをこのチームの内蔵コードにリセットしますか？",
             "The whole team's current code is now its imported code.": "チーム全体の現在のコードがインポートしたコードになりました。",
@@ -386,6 +430,7 @@ def translate_ui(message):
             "Switch every team between imported and built in code": "모든 팀의 가져온 코드와 내장 코드를 한 번에 전환합니다",
             "Imported code is in effect": "적용 중인 코드: 가져온 코드",
             "Built in code is in effect": "적용 중인 코드: 내장 코드",
+            "Search characters, e.g. {name}": "캐릭터 이름 검색 (예: {name})",
             "Never imported code, skipped by Switch All": "코드를 가져온 적이 없어 전체 전환에서 건너뜁니다",
             "Reset this character to built in code for this team?": "이 캐릭터를 이 파티의 내장 코드로 초기화할까요?",
             "The whole team's current code is now its imported code.": "팀 전체의 현재 코드가 가져온 코드가 되었습니다.",
@@ -439,6 +484,7 @@ def translate_ui(message):
             "Switch every team between imported and built in code": "Cambia todos los equipos entre código importado y código integrado",
             "Imported code is in effect": "Código en vigor: importado",
             "Built in code is in effect": "Código en vigor: integrado",
+            "Search characters, e.g. {name}": "Buscar personajes, p. ej. {name}",
             "Never imported code, skipped by Switch All": "Nunca importó código; el cambio global lo omitirá",
             "Reset this character to built in code for this team?": "¿Restablecer este personaje al código integrado en este equipo?",
             "The whole team's current code is now its imported code.": "El código actual de todo el equipo es ahora su código importado.",
@@ -551,6 +597,38 @@ def team_display_order(names, team=None):
         -sizes.get(name, 0),
         get_english_char_name(str(name).strip()).casefold(),
     ))
+
+
+def _pinyin_sort_name(name):
+    # 系统的拼音排序把「长离」的长读成 zhang, 会排到最后去
+    return name.replace("长", "常").replace("長", "常")
+
+
+def team_list_rows(teams, name_of):
+    """队伍列表的顺序: 同一个主C的队挨在一起, 主C按拼音(其他语言按字母)排, 组里再按队友排。
+
+    返回 [(team, 三个类名, 三个显示名)], 主C在最前。name_of 把类名换成界面语言的名字。"""
+    collator = QCollator(QLocale(QLocale.Chinese, QLocale.China))
+    collator.setCaseSensitivity(Qt.CaseInsensitive)
+
+    def compare(left, right):
+        for left_name, right_name in zip(left[2], right[2]):
+            result = collator.compare(_pinyin_sort_name(left_name), _pinyin_sort_name(right_name))
+            if result:
+                return result
+        return (left[1] > right[1]) - (left[1] < right[1])
+
+    rows = []
+    for team in teams:
+        order = team_display_order(team, team)
+        rows.append((team, order, [name_of(class_name) for class_name in order]))
+    return sorted(rows, key=cmp_to_key(compare))
+
+
+def team_matches_search(query, class_names, names):
+    """搜索框: 空格或逗号隔开的几个词都要能在这队的角色名里找到, 中英文名都认。"""
+    text = "\n".join([*names, *class_names, *(get_english_char_name(name) for name in class_names)]).casefold()
+    return all(word in text for word in re.split(r"[\s,，、]+", query.casefold()) if word)
 
 
 def format_workshop_local_time(code, date_only=False):
@@ -1444,6 +1522,12 @@ class CharacterCodeTab(CustomTab):
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 8, 0)
         left_layout.addWidget(QLabel(self.tr("Teams")))
+        self.team_search_edit = QLineEdit(left)
+        self.team_search_edit.setPlaceholderText(
+            translate_ui("Search characters, e.g. {name}").format(name=self.tr(get_english_char_name("Mornye"))))
+        self.team_search_edit.setClearButtonEnabled(True)
+        self.team_search_edit.textChanged.connect(self._apply_team_filter)
+        left_layout.addWidget(self.team_search_edit)
         self.team_list = QListWidget(left)
         self.team_list.setMinimumWidth(210)
         self.team_list.setMaximumWidth(300)
@@ -1486,6 +1570,7 @@ class CharacterCodeTab(CustomTab):
         buttons_width = 2 * widest + max(team_buttons.horizontalSpacing(), 6)
         self.team_list.setMinimumWidth(max(210, buttons_width))
         self.team_list.setMaximumWidth(max(300, buttons_width))
+        self.team_search_edit.setMaximumWidth(self.team_list.maximumWidth())
         self.switch_all_button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.export_current_button = None
         if (getattr(og, "app", None) and getattr(og.app, "config", {}).get("debug", False)
@@ -1600,19 +1685,25 @@ class CharacterCodeTab(CustomTab):
         states = {team: team_code_state(team) for team in teams}
         self.team_list.blockSignals(True)
         self.team_list.clear()
-        selected_row = -1
-        for row, team in enumerate(teams):
-            display_team = team_display_order(team, team)
-            label = ", ".join(self.tr(get_english_char_name(name)) for name in display_team)
-            item = QListWidgetItem(label)
+        for team, order, names in team_list_rows(teams, lambda name: self.tr(get_english_char_name(name))):
+            item = QListWidgetItem(", ".join(names))
             item.setData(Qt.UserRole, list(team))
+            item.setData(TEAM_ORDER_ROLE, order)
+            item.setData(TEAM_NAMES_ROLE, names)
             self._mark_team_state(item, team_dot_state(team, states[team]))
             self.team_list.addItem(item)
-            if team == selected_team:
-                selected_row = row
+        self._apply_team_filter()
+        selected_row = self._team_row(selected_team)
+        if selected_row >= 0:
+            # 刚新建、导入的队伍被搜索词挡住时把搜索清掉, 不然看着像没成功
+            if selected_team != self.current_team and self.team_list.item(selected_row).isHidden():
+                self.team_search_edit.clear()
+        elif teams:
+            visible = [row for row in range(self.team_list.count()) if not self.team_list.item(row).isHidden()]
+            if not visible:
+                self.team_search_edit.clear()
+            selected_row = visible[0] if visible else 0
         self.team_list.blockSignals(False)
-        if selected_row < 0 and teams:
-            selected_row = 0
         if selected_row >= 0:
             self.team_list.setCurrentRow(selected_row)
         else:
@@ -1629,7 +1720,34 @@ class CharacterCodeTab(CustomTab):
     def _mark_team_state(item, state):
         """TeamListDelegate paints the dot of the state in front of the team name."""
         item.setData(TEAM_CODE_STATE_ROLE, state)
-        item.setToolTip(team_state_tooltip(state))
+        item.setToolTip(f"{item.text()}\n{team_state_tooltip(state)}")
+
+    def _team_row(self, team):
+        """队伍在列表里的行号, 没有就是 -1。列表按主C分组排, 和 list_custom_teams 的顺序对不上。"""
+        for row in range(self.team_list.count() if team else 0):
+            if normalize_team(self.team_list.item(row).data(Qt.UserRole)) == team:
+                return row
+        return -1
+
+    def _apply_team_filter(self, *_args):
+        """按搜索框藏掉对不上的队, 分隔线按剩下的重画; 正在编辑的队伍不受影响。"""
+        query = self.team_search_edit.text()
+        previous_main = None
+        for row in range(self.team_list.count()):
+            item = self.team_list.item(row)
+            order = item.data(TEAM_ORDER_ROLE)
+            matched = team_matches_search(query, order, item.data(TEAM_NAMES_ROLE))
+            item.setHidden(not matched)
+            if matched:
+                item.setData(TEAM_GROUP_START_ROLE, previous_main not in (None, order[0]))
+                previous_main = order[0]
+        # 有没有分隔线行高不一样, 要重新排一遍
+        self.team_list.scheduleDelayedItemsLayout()
+        current = self.team_list.currentItem()
+        if current is not None and not current.isHidden():
+            self.team_list.scrollToItem(current)
+        else:
+            self.team_list.scrollToTop()
 
     def _refresh_team_state_marker(self):
         """Patch the marker of the current row after a single team switch.
@@ -1639,11 +1757,9 @@ class CharacterCodeTab(CustomTab):
         teams = list_custom_teams()
         states = {team: team_code_state(team) for team in teams}
         team = self.current_team
-        row = teams.index(team) if team in teams else -1
+        row = self._team_row(team) if team in states else -1
         if row >= 0:
-            item = self.team_list.item(row)
-            if item is not None:
-                self._mark_team_state(item, team_dot_state(team, states[team]))
+            self._mark_team_state(self.team_list.item(row), team_dot_state(team, states[team]))
         self._update_switch_all_button(states)
 
     def _team_selected(self, row):
