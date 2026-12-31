@@ -61,7 +61,16 @@ class TeamListTest(unittest.TestCase):
     def make_tab(self):
         from src.gui.CharacterCodeTab import CharacterCodeTab
         with mock.patch.object(CharacterCodeTab, 'tr', lambda self, text: text):
-            return CharacterCodeTab()
+            tab = CharacterCodeTab()
+        self.addCleanup(self.dispose, tab)
+        return tab
+
+    @staticmethod
+    def dispose(tab):
+        """当场销毁: 留给垃圾回收的话, 页面装在 QApplication 上的触屏过滤器拆到一半还会被别的测试触发, 整个进程崩掉。"""
+        from PySide6.QtCore import QCoreApplication, QEvent
+        tab.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_filter_keeps_the_open_team(self):
         from src.gui.CharacterCodeTab import TEAM_GROUP_START_ROLE, TEAM_ORDER_ROLE
