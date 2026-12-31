@@ -24,6 +24,7 @@ from src.endgame.matrix_run import BREAK_GAIN, FULL_LEVEL, compare_lineups, plan
 from src.endgame.planner import MATRIX_SINGULARITY, candidate_pools, matrix_team_counts, release_rank
 from src.endgame.roster import load_roster
 from src.endgame.settings import load_settings, plan_options
+from src.endgame.workshop_sync import sync_workshop
 
 AID_MEMBERS = 3  # 一次献祭几个人
 AID_USES = 2  # 每期最多用几次
@@ -232,6 +233,7 @@ class AidAdvisor:
 def load_advisor(max_teams=0, fatigue=None, progress=None, listed=(), levels=None):
     """照「自动打本」页存的设置、角色库和学习文件建一个(后台线程里调)。max_teams: 「最多打几队」; 后面几个: 这次开着
     程序时上一回打本读到的疲劳、打到哪(没有就当从头打)、列表里有谁、各人几级。"""
+    sync_workshop()  # 和开打时用同一份索引算
     settings, roster = load_settings(), load_roster()
     options = plan_options(settings, MODE_MATRIX)
     pools = candidate_pools(build_catalog(), roster, MODE_MATRIX, options)

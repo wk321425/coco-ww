@@ -10,7 +10,10 @@
 src/endgame/axis_overrides.json 里按文件名手工校正。
 """
 import json
+import os
 import re
+import time
+import zlib
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -579,7 +582,7 @@ def _entry_from_text(members, source, name, author, version, description, detail
 
 
 def workshop_entries(codes, overrides=None):
-    """工坊索引(fetch_all_workshop_teams 的结果) -> 条目。队里有框架没登记的角色就跳过(加载不了)。"""
+    """工坊索引(Workshop.fetch_workshop_index 拉到的) -> 条目。队里有框架没登记的角色就跳过(加载不了)。"""
     from src.char.TeamDetails import code_style
     overrides = load_overrides() if overrides is None else overrides
     entries = []
@@ -762,26 +765,52 @@ def _read_json_list(path):
     return payload if isinstance(payload, list) else []
 
 
-def save_workshop_codes(codes, path=WORKSHOP_CACHE):
+def save_workshop_codes(codes, path=WORKSHOP_CACHE, taken=None):
+    """存进缓存; 文件的修改时间记成内容是几点的(taken, 没给算现在), 下次拉到更旧的不盖掉它。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.tmp')
     temp.write_text(json.dumps(list(codes), ensure_ascii=False), encoding='utf-8')
+    if taken is not None:
+        os.utime(temp, (taken, taken))
     temp.replace(path)
 
 
+def update_workshop_codes(path=WORKSHOP_CACHE):
+    """联网拉一次工坊索引存进缓存(放后台线程), 返回现在该用的那些代码。拉到的比缓存里的旧就不存、照用缓存:
+    连不上 GitHub 时走的 jsDelivr 最多慢 12 小时, 会把新的盖成旧的。工坊连不上抛 ValueError, 缓存不动。"""
+    from src.char.Workshop import fetch_workshop_index
+    codes, taken = fetch_workshop_index()
+    cached = load_cached_workshop_codes(path)
+    if cached and taken < _cache_time(path):
+        logger.info(f'workshop index: fetched one is older than the cache, keep the cache ({len(cached)} codes)')
+        return cached
+    try:
+        save_workshop_codes(codes, path, taken)
+    except OSError as e:  # 存不上不影响这次用
+        logger.warning(f'save workshop index cache failed: {e}')
+    return codes
+
+
+def _cache_time(path):
+    """缓存里的索引是几点的; 没有、或者比现在还晚(改过系统时间)的算 0, 拉到什么都存。"""
+    try:
+        stamp = Path(path).stat().st_mtime
+    except OSError:
+        return 0
+    return stamp if stamp <= time.time() + 60 else 0
+
+
 def refresh_workshop_codes(path=WORKSHOP_CACHE):
-    """联网拉一次工坊索引并缓存(要联网, 放后台线程)。返回条数。"""
-    from src.char.Workshop import fetch_all_workshop_teams
-    codes = fetch_all_workshop_teams()
-    save_workshop_codes(codes, path)
-    return len(codes)
+    """拉一次工坊索引(见 update_workshop_codes)。返回条数。"""
+    return len(update_workshop_codes(path))
 
 
 def workshop_cache_stamp(path=WORKSHOP_CACHE):
-    """工坊索引缓存的修改时间(纳秒), 还没拉过是 None。角色代码页打开工坊也会更新缓存, 自动打本回到页面时比这个决定要不要重读目录。"""
+    """工坊索引缓存的内容校验码, 还没拉过是 None。别处(角色代码页、开打前)更新了缓存、内容真变了, 自动打本回到页面时
+    比这个决定要不要重读目录。"""
     try:
-        return Path(path).stat().st_mtime_ns
+        return zlib.crc32(Path(path).read_bytes())
     except OSError:
         return None
 

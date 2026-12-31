@@ -501,16 +501,19 @@ class LeaveArenaTest(unittest.TestCase):
                          (False, ['map', ('失败', '没点到开始挑战')]))
 
     def run_levels(self, wants_retry):
-        calls, wants_retry = [], iter(wants_retry)
+        calls, synced, wants_retry = [], [], iter(wants_retry)
         task = SimpleNamespace(
             name='自动海墟', info_set=lambda *args: None, log_info=lambda message, **kwargs: calls.append(message),
-            check_screen=lambda: None, prepare_jobs=lambda: [SimpleNamespace(label='9 层', zone='gap')],
+            check_screen=lambda: None,
+            prepare_jobs=lambda: synced.append('配队') or [SimpleNamespace(label='9 层', zone='gap')],
             go_to_map=lambda zone: calls.append('map'),
             run_level=lambda job, retry=False: calls.append(('level', retry)) or next(wants_retry),
             report=lambda: calls.append('report'))
         bind(task, WastesTask, 'run')
-        with mock.patch('src.task.WastesTask.WWOneTimeTask.run'):
+        with mock.patch('src.task.WastesTask.WWOneTimeTask.run'), \
+                mock.patch('src.task.WastesTask.follow_workshop', lambda _task: synced.append('更新索引')):
             task.run()
+        self.assertEqual(synced, ['更新索引', '配队'])
         return calls
 
     def test_run_retries_the_level(self):

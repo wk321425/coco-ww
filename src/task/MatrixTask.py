@@ -102,6 +102,7 @@ from src.endgame.planner import (
 )
 from src.endgame.roster import load_roster
 from src.endgame.settings import is_auto, load_settings, matrix_stable, mode_style, plan_options, style_label
+from src.endgame.workshop_sync import follow_workshop
 from src.endgame.team_code import (
     build_overrides, code_tag, ensure_local_copy, note_program_f_press, put_opener_on_field, use_team_code,
 )
@@ -450,6 +451,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.check_screen()
         self.info_set(self.name, '准备配队')
         try:
+            follow_workshop(self)  # 先跟上工坊的更新(新轴、改过的定位)再配队
             self.prepare()
             self.take_aid_plan()
             self.run_teams()

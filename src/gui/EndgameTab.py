@@ -89,6 +89,7 @@ from src.endgame.matrix_buffs import BUFF_COUNT, load_titles, stored_choices, te
 from src.endgame.matrix_cards import AID_GAIN, AID_TITLE
 from src.endgame.matrix_run import FULL_LEVEL, LOW_CHOICES, LOW_TEMPLATE
 from src.endgame.tower_run import load_effects
+from src.endgame.workshop_sync import sync_workshop
 from src.endgame.wastes_run import load_features, load_monsters, load_resist
 from src.endgame.wastes_tokens import (
     AUTO as TOKEN_AUTO, GOLD as TOKEN_GOLD, catalog as token_catalog, find_token, load_gold, pick_label, token_tip,
@@ -1233,8 +1234,9 @@ class EndgameTab(CustomTab):
         self.options = Config('EndgameTab', dict(OPTIONS_DEFAULT))
         self.book = load_book()  # 用谁、命座三个本共用
         self.catalog = None
-        self.catalog_stamp = None  # 建目录时工坊索引缓存的修改时间; 别的页更新了缓存, 回到这页时重读
+        self.catalog_stamp = None  # 建目录时工坊索引缓存的校验码; 缓存内容变了, 回到这页时重读
         self.catalog_loading = False
+        self.syncing = False  # 正在后台跟工坊的更新(_sync_workshop)
         self.busy = False
         self.plan = None
         self.tiles = {}
@@ -1922,6 +1924,7 @@ class EndgameTab(CustomTab):
         elif not self.catalog_loading and not self.busy and self.catalog_stamp != workshop_cache_stamp():
             # 角色代码页打开工坊时更新了工坊索引缓存: 重读目录, 配队和悬停卡片跟上新索引
             self._load_catalog()
+        self._sync_workshop()
         self._sync_tower_options()
         self._refresh_tower_state()
         self._sync_matrix_options()
@@ -1966,8 +1969,28 @@ class EndgameTab(CustomTab):
                 return
             self.catalog = result
             self._replan()
+            self._reload_if_changed()
 
         self._run_in_background(build_catalog, done)
+
+    def _reload_if_changed(self):
+        """工坊索引缓存的内容变了就重读目录(正在读、正在下载的等它完, 完了会再来看)。"""
+        if not self.catalog_loading and not self.busy and self.catalog_stamp != workshop_cache_stamp():
+            self._load_catalog()
+
+    def _sync_workshop(self):
+        """打开这页时在后台跟上工坊的更新, 不用玩家点刷新(几分钟内拉过的不拉); 连不上照用上次的。正在自动打的时候不拉。"""
+        from ok.ui.qt.tasks.tasks_page import task_active
+        if self.syncing or any(task is not None and task_active(task)
+                               for task in (self._tower_task(), self._matrix_task(), self._wastes_task())):
+            return
+        self.syncing = True
+
+        def done(_result, _error):
+            self.syncing = False
+            self._reload_if_changed()
+
+        self._run_in_background(sync_workshop, done)
 
     def _set_status(self, text):
         """配队表上面那行: 只在读目录、拉索引、下载、出错、还没拉过工坊索引时有字, 平时藏起来。"""

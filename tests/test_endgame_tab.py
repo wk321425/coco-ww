@@ -331,7 +331,8 @@ class EndgameTabTest(unittest.TestCase):
         tags = {table.cellWidget(row, AXIS_COLUMN).tag() for row, item in enumerate(tab.plan.rows)
                 if isinstance(item, TeamPick) and item.entry.runs_custom_code}
         self.assertEqual(tags, {'轮椅 · 要下载'})
-        tab.show()
+        with mock.patch.object(tab, '_sync_workshop'):  # 显示时会联网拉工坊索引
+            tab.show()
         self.app.processEvents()
         self.assertEqual(table.verticalScrollBar().maximum(), 0)
         self.assertLess(table.height(), 60 * (table.rowCount() + 2))
@@ -467,6 +468,29 @@ class EndgameTabTest(unittest.TestCase):
         self.assertEqual(tab.plan.rows[0].issues, ())
         self.assertEqual(tab.plan.rows[1].issues, ('丽贝卡要给第 1 队献祭',))
 
+    def test_follow_the_workshop(self):
+        """打开这页在后台拉工坊索引: 内容变了就重读目录; 没变、正在拉、正在自动打的时候不动。"""
+        tab = self.matrix_tab([('Hsin', 'Lily', 'Suoming')])
+        stamp, works, running = ['旧'], [], []
+        tab.catalog_stamp, tab.catalog_loading, tab.busy = '旧', False, False
+        with mock.patch.object(tab, '_load_catalog') as load, \
+                mock.patch.object(tab, '_run_in_background', lambda work, done: works.append((work, done))), \
+                mock.patch.object(tab, '_matrix_task', lambda: 'matrix'), \
+                mock.patch('ok.ui.qt.tasks.tasks_page.task_active', lambda task: task in running), \
+                mock.patch('src.gui.EndgameTab.workshop_cache_stamp', lambda: stamp[0]):
+            tab._sync_workshop()
+            tab._sync_workshop()  # 还没拉完
+            self.assertEqual(len(works), 1)
+            works[0][1](None, None)
+            load.assert_not_called()
+            tab._sync_workshop()
+            stamp[0] = '新'
+            works[1][1](None, None)
+            load.assert_called_once()
+            running.append('matrix')
+            tab._sync_workshop()
+            self.assertEqual(len(works), 2)
+
     def test_matrix_drag_rows(self):
         """按住一行拖到别的位置: 人、轴、算力支援跟着走, 中间的顺着挪, 别的行不变; 只在同一个子模式里;
         能拖的行画成卡片, 鼠标移上去整行亮; 下拉短按照常弹开; 全自动分析、别的玩法不能拖。"""
@@ -477,7 +501,7 @@ class EndgameTabTest(unittest.TestCase):
                  ('Camellya', 'Sanhua', 'Baizhi')]
         tab = self.matrix_tab(teams, 'Roccia', 'Xiangliyao', 'Phoebe')
         tab.resize(1500, 900)
-        with mock.patch.object(tab, '_load_catalog'):  # 显示时会去读这台机器上的轴目录
+        with mock.patch.object(tab, '_load_catalog'), mock.patch.object(tab, '_sync_workshop'):  # 显示时会读这台机器上的轴目录、联网
             tab.show()
         self.addCleanup(tab.hide)
         self.app.processEvents()

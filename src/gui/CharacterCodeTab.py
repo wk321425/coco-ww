@@ -51,7 +51,7 @@ from src.char.TeamVariants import (
     import_archive_as_active, list_variants,
 )
 from src.char.Workshop import (  # noqa: F401 (fetch_workshop_codes / workshop_team_slug 留着给外面按原名找)
-    WORKSHOP_REPO, download_workshop_archive, fetch_all_workshop_teams, fetch_workshop_codes,
+    WORKSHOP_REPO, download_workshop_archive, fetch_workshop_codes,
     team_workshop_members, workshop_code_members, workshop_team_slug,
 )
 
@@ -620,14 +620,10 @@ def details_member_name(member):
 
 
 def fetch_and_cache_workshop_teams():
-    """拉工坊索引(要联网, 放后台线程), 顺手存进自动打本用的那份缓存: 自动打本、队伍说明读的都是缓存, 这样两边不会一新一旧。"""
-    from src.endgame.axis_catalog import save_workshop_codes
-    codes = fetch_all_workshop_teams()
-    try:
-        save_workshop_codes(codes)
-    except OSError as e:  # 存不上不影响打开工坊
-        logger.warning(f"save workshop index cache failed: {e}")
-    return codes
+    """拉工坊索引(要联网, 放后台线程), 顺手存进自动打本用的那份缓存: 自动打本、队伍说明读的都是缓存, 这样两边不会一新一旧。
+    拉到的比缓存旧时用缓存的(见 update_workshop_codes)。"""
+    from src.endgame.axis_catalog import update_workshop_codes
+    return update_workshop_codes()
 
 
 def details_card_text(details, notes_limit=None):

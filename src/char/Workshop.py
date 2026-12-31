@@ -6,6 +6,7 @@
 import json
 import re
 import tempfile
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -25,6 +26,7 @@ WORKSHOP_BASE_URLS = (
     f"https://fastly.jsdelivr.net/gh/{WORKSHOP_REPO}@{WORKSHOP_BRANCH}/",
 )
 WORKSHOP_TIMEOUT = 8
+WORKSHOP_INDEX_BYTES = 5_000_000
 WORKSHOP_USER_AGENT = "coco-ww"
 logger = Logger.get_logger(__name__)
 
@@ -47,17 +49,33 @@ def workshop_team_slug(team):
     return "_".join(names)
 
 
+def _content_time(response):
+    """这份内容是几点的(时间戳): jsDelivr 的 Age 头写着从仓库取来放了多少秒; 没写的当刚取的。"""
+    try:
+        age = max(0, int(response.headers.get("Age") or 0))
+    except (AttributeError, TypeError, ValueError):
+        age = 0
+    return time.time() - age
+
+
+def _request_workshop(base, path, max_bytes):
+    """从一个入口取一个文件 -> (内容, 内容是几点的)。"""
+    url = base + quote(path, safe="/_-.")
+    logger.info(f"char code workshop request: {url}")
+    with open_url(Request(url, headers={"User-Agent": WORKSHOP_USER_AGENT}), timeout=WORKSHOP_TIMEOUT) as response:
+        return response.read(max_bytes + 1), _content_time(response)
+
+
+def _unreachable(error):
+    return ValueError(f"工坊连不上({error})。GitHub 和 jsDelivr 都试过了, 检查网络或开代理后再试。")
+
+
 def fetch_workshop_file(path, max_bytes):
     """从工坊仓库取一个文件(path 相对仓库根), 几个入口挨个试; 仓库里没有这个文件返回 None。"""
     last_error = None
-    quoted = quote(path, safe="/_-.")
     for index, base in enumerate(WORKSHOP_BASE_URLS):
-        url = base + quoted
-        logger.info(f"char code workshop request: {url}")
         try:
-            with open_url(Request(url, headers={"User-Agent": WORKSHOP_USER_AGENT}),
-                          timeout=WORKSHOP_TIMEOUT) as response:
-                content = response.read(max_bytes + 1)
+            content, _taken = _request_workshop(base, path, max_bytes)
         except HTTPError as error:
             # 只有 GitHub 自己说 404 才算仓库里没这个文件; 备用入口的 404 多半是它回源失败
             if error.code == 404 and index == 0:
@@ -73,7 +91,7 @@ def fetch_workshop_file(path, max_bytes):
         if len(content) > max_bytes:
             raise ValueError(_tr("Workshop response is too large."))
         return content
-    raise ValueError(f"工坊连不上({last_error})。GitHub 和 jsDelivr 都试过了, 检查网络或开代理后再试。")
+    raise _unreachable(last_error)
 
 
 def parse_workshop_index(payload):
@@ -100,15 +118,35 @@ def parse_workshop_index(payload):
     return sorted(all_codes, key=lambda code: int(code.get("timestamp") or 0), reverse=True)
 
 
-def fetch_all_workshop_teams():
-    content = fetch_workshop_file("teams.json", 5_000_000)
-    if content is None:
-        return []
+def _parse_index_content(content):
+    if len(content) > WORKSHOP_INDEX_BYTES:
+        raise ValueError(_tr("Workshop response is too large."))
     try:
         payload = json.loads(content.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(_tr("Workshop returned invalid JSON.")) from error
     return parse_workshop_index(payload)
+
+
+def fetch_workshop_index():
+    """拉整份索引 teams.json -> (一条条代码, 这份内容是几点的)。GitHub 自己的最新, 连得上就用它; 连不上把备用入口都问一遍,
+    用内容最新的那份: 两个 jsDelivr 各缓存各的(12-31 一个放了 9 小时还没有定位, 另一个已经是新的)。都不行抛 ValueError。"""
+    best, last_error = None, None
+    for index, base in enumerate(WORKSHOP_BASE_URLS):
+        try:
+            content, taken = _request_workshop(base, "teams.json", WORKSHOP_INDEX_BYTES)
+            codes = _parse_index_content(content)
+        except (OSError, ValueError) as error:  # 连不上、超时、报错页: 换下一个入口
+            logger.warning(f"char code workshop {base} failed: {error}")
+            last_error = error
+            continue
+        if index == 0:
+            return codes, taken
+        if best is None or taken > best[1]:
+            best = codes, taken
+    if best is None:
+        raise _unreachable(last_error)
+    return best
 
 
 def fetch_workshop_codes(team):
