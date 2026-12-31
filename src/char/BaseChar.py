@@ -821,7 +821,7 @@ class BaseChar:
         self._resonance_available = False
 
     def click_liberation(self, con_less_than=-1, send_click=False, wait_if_cd_ready=0.1,
-                         animation_min_duration=0, click_f=True):
+                         animation_min_duration=0, click_f=True, animation_key=None):
         """尝试点击并释放共鸣解放。
 
         Args:
@@ -830,6 +830,7 @@ class BaseChar:
             wait_if_cd_ready (float, optional): 如果技能冷却即将完成, 等待多少秒。默认为 0。
             animation_min_duration (float, optional): 动画的最短持续时间。默认为 0。
             click_f (bool, optional): 进入动画且达到最短动画时长后，是否每 0.1 秒发送 F。默认为 True。
+            animation_key (str, optional): 动画里要玩家按的键(釉瑚选古物), 每 0.1 秒发一次。默认为 None (不发)。
 
         Returns:
             bool: 如果成功释放则返回 True。
@@ -882,6 +883,7 @@ class BaseChar:
                     return False
         start = time.time()
         last_f_click = 0
+        last_animation_key = 0
         while not self.task.in_team()[0]:
             self.task.in_liberation = True
             if not clicked:
@@ -893,6 +895,9 @@ class BaseChar:
                     and now - last_f_click >= 0.1):
                 self.task.send_key('f')
                 last_f_click = now
+            if animation_key and now - last_animation_key >= 0.1:
+                self.task.send_key(animation_key)
+                last_animation_key = now
             if now - start > 7:
                 self.task.in_liberation = False
                 self.task.raise_not_in_combat('too long a liberation, the boss was killed by the liberation')

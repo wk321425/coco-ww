@@ -1,4 +1,5 @@
 import time
+from statistics import median
 
 from src.Labels import Labels
 from src.char.BaseChar import BaseChar, CharType, get_default_buff_time
@@ -17,14 +18,19 @@ class Anna(BaseChar):
     DESIRE_TIMEOUT = 9  # 欲壑从 0 用普攻补满约 5.2 秒, 变奏入场放一个 E 就满
     FORM_TIMEOUT = 3.5  # 繁欲烬身 1.8 秒
     CAGE_CD = 12
+    CAGE_SOON = 1.0  # 荆牢冷却只剩这么点就等它好, 不跳过
     CAGE_TO_A3 = 1.87  # 荆牢出手到第 3 段出手(荆牢后普攻从第 2 段接)
     A1_TO_A3 = 1.51  # 从第 1 段打起时, 到第 3 段出手
     A3_RELEASE = 0.3  # 第 3 段出手后多久松手, 再按着会接成第 4 段
     FINALE_AT = 1.15  # 第 3 段出手后 1.0~2.0 秒点普攻是终幕, 0.8 秒左右点会接成第 4 段
-    FINALE_TIME = 2.2  # 终幕打完
+    FINALE_HIT = 1.7  # 终幕最后一下 1.5 秒出去, 血狂满不满这时就定了
+    FINALE_TIME = 2.2  # 终幕打完, 之后普攻才从第 1 段打起
     A4_SPENT = 1.5  # 第 3 段出手到第 4 段把嗜血换成浴血
     MOON_FREEZE = 2.8  # 月蚀演出, HUD 还在, 全场时停
+    FREEZE_MAX = 4  # 一串里最多认这么久的全场时停, 实测见过 2.4 秒
     MOON_TIMEOUT = 5  # 月蚀出手后等能切人
+
+    finale_end = 0
 
     def is_dps_team(self):
         """队里没有别的主C, 输出就得安娜自己打。锁暝默认登记成副C, 和安娜一队时他是主C。"""
@@ -75,6 +81,8 @@ class Anna(BaseChar):
             self.click_liberation()
             if self.enter_form():
                 self.perform_in_form(dps, 12)
+        elif self.in_form():
+            self.perform_in_form(dps, 10 if dps else 5, until_con_full=True)
         self.leave()
 
     def leave(self):
@@ -96,6 +104,10 @@ class Anna(BaseChar):
         while time.time() - start < self.DESIRE_TIMEOUT:
             if self.ember_ready():
                 return True
+            if self.in_form():
+                # 平切上来镰刀图标晚一点才画出来, 进来之前那一眼没看到。变着身攒不了欲壑, 别把 9 秒耗完
+                self.logger.info('Anna is already in the crimson moon form')
+                return False
             now = time.time()
             if now - last_e > 0.4 and self.resonance_available():
                 self.send_resonance_key()
@@ -117,11 +129,18 @@ class Anna(BaseChar):
     def cast_cage(self):
         """放荆牢, 返回这一串普攻第 3 段的出手时刻。"""
         start = time.time()
-        if not self.tap_until(self.send_resonance_key, lambda: self.has_cd('resonance'), 1.5):
+
+        def cast():
+            return self.task.get_cd('resonance') > self.CAGE_SOON
+
+        # 进赤月魅影时上一个 E 的冷却常常还剩零点几秒, 当成放过了的话这一串就没荆牢, 出手时刻也全错
+        if not cast() and not self.tap_until(self.send_resonance_key, cast, self.CAGE_SOON + 1.5):
             return time.time() + self.A1_TO_A3
         since = self.CAGE_CD - self.task.get_cd('resonance')
         if time.time() - since < start - 0.5:
-            return time.time() + self.A1_TO_A3  # 上一次放的, 还在冷却
+            # 上一次放的, 还在冷却: 从第 1 段打起, 要等终幕收完
+            self.sleep(max(0, self.finale_end - time.time()))
+            return time.time() + self.A1_TO_A3
         self.record_resonance_use()
         return time.time() - since + self.CAGE_TO_A3
 
@@ -141,11 +160,41 @@ class Anna(BaseChar):
 
     def finale_string(self, a3_at):
         """主C: 第 2、3 段 → 松手等白光 → 点一下出终幕, 不碰第 4 段。"""
-        if a3_at + self.A3_RELEASE > time.time():
-            self.hold_mouse(a3_at + self.A3_RELEASE - time.time())
-        self.sleep(a3_at + self.FINALE_AT - time.time())
+        frozen = self.freeze_meter()
+
+        def past(offset):
+            return lambda: time.time() >= a3_at + offset + frozen()
+
+        if not past(self.A3_RELEASE)():
+            self.hold_mouse(a3_at + self.A3_RELEASE - time.time() + self.FREEZE_MAX, until=past(self.A3_RELEASE))
+        self.task.wait_until(past(self.FINALE_AT), time_out=self.FINALE_AT + self.FREEZE_MAX,
+                             pre_action=self.check_combat)
         self.hold_mouse(0.06)
-        self.task.wait_until(self.moon_ready, time_out=self.FINALE_TIME, pre_action=self.check_combat)
+        self.finale_end = time.time() + self.FINALE_TIME
+        self.task.wait_until(self.moon_ready, time_out=self.FINALE_HIT, pre_action=self.check_combat)
+
+    def freeze_meter(self):
+        """返回一个函数: 从现在起全场时停了多久。这一串中间插进时停的话, 第 3 段会跟着往后挪, 按表点终幕就点空了,
+        人站着白等 2 秒。时停里荆牢的冷却不走, 拿它跟表对。
+
+        冷却数字偶尔会读错, 同一个数字错的话能连错 0.1 秒: 起点取开头几次的中位数, 之后连着 0.2 秒以上都这么说才认。
+        """
+        start, reads, confirmed = time.time(), [], 0.0
+
+        def frozen():
+            nonlocal confirmed
+            elapsed, cd = time.time() - start, self.task.get_cd('resonance')
+            if 0.3 < cd <= self.CAGE_CD:  # 冷却转完或者没读到就不算
+                reads.append((elapsed, cd + elapsed))  # 不时停的话后一个数一直不变
+            opening = [end for at, end in reads if at <= 0.4]
+            recent = [(at, end) for at, end in reads if at >= elapsed - 0.35]
+            if opening and elapsed > 0.8 and len(recent) > 1 and recent[-1][0] - recent[0][0] >= 0.2:
+                stopped = min(end for _, end in recent) - median(opening)
+                if 0.3 < stopped <= min(elapsed, self.FREEZE_MAX):
+                    confirmed = max(confirmed, stopped)
+            return confirmed
+
+        return frozen
 
     def bath_string(self, a3_at, end):
         """辅助: 按住普攻, 第 4 段出去、血狂满了才松手。"""

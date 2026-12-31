@@ -156,6 +156,67 @@ class AnnaStringTest(unittest.TestCase):
         self.assertGreater(self.fight(False, moon_at=5.0)[-1][1], 5.0)
 
 
+class CageTask(FakeTask):
+    """按了 E 才出荆牢: 上一个冷却还剩 left 秒; 荆牢出手 0.3 秒后全场时停 stop 秒, 冷却跟着停。"""
+
+    def __init__(self, clock, left=0.0, stop=0.0, moon_at=99.0):
+        super().__init__(clock, moon_at)
+        self.left, self.stop, self.cages = left, stop, []
+
+    def stopped(self):
+        return min(max(0.0, self.now() - self.cages[-1] - 0.3), self.stop) if self.cages else 0.0
+
+    def get_cd(self, box, index=None):
+        if self.cages:
+            return max(0.0, 12 - (self.now() - self.cages[-1] - self.stopped()))
+        return max(0.0, self.left - self.now())
+
+    def send_key(self, key, **kwargs):
+        if self.now() >= self.moon_at:
+            self.moon_cast = True
+        elif self.get_cd('resonance') <= 0:
+            self.cages.append(self.now())
+
+
+class AnnaIdleTest(unittest.TestCase):
+    """2027-01-01 实机: 荆牢冷却剩 0.38 秒被当成放过了; 荆牢后撞上 2.4 秒时停, 终幕点空站了 2 秒; 终幕打完又多等 0.5 秒。"""
+
+    def run_string(self, **state):
+        clock = Clock()
+        task = CageTask(clock, **state)
+        with patch.object(anna_module, 'time', clock), patch.object(base_module, 'time', clock):
+            anna = Anna(task, 0, char_type=CharType.SUB_DPS)
+            anna.finale_string(anna.cast_cage())
+        (_, down), (_, up), (_, tap), (_, tap_up) = task.mouse
+        return task, up - task.cages[0], tap - task.cages[0], task.now() - tap_up
+
+    def test_cage_that_is_almost_ready_is_waited_for(self):
+        task, up, tap, _ = self.run_string(left=0.38)
+        self.assertLess(task.cages[0], 0.6)
+        self.assertTrue(A3 < up < A3 + 0.55, up)
+        self.assertTrue(A3 + 1.0 < tap < A3 + 2.0, tap)
+
+    def test_time_stop_pushes_the_finale_back(self):
+        _, up, tap, _ = self.run_string(stop=2.4)
+        self.assertTrue(A3 + 2.4 < up < A3 + 2.4 + 0.55, up)
+        self.assertTrue(A3 + 2.4 + 1.0 < tap < A3 + 2.4 + 2.0, tap)
+
+    def test_does_not_stand_around_after_the_finale(self):
+        self.assertLess(self.run_string()[3], 1.8)
+
+    def test_one_misread_cooldown_is_not_a_time_stop(self):
+        clock = Clock()
+        task = CageTask(clock)
+        task.cages.append(0.0)
+        with patch.object(anna_module, 'time', clock):
+            anna = Anna(task, 0, char_type=CharType.SUB_DPS)
+            true_cd, frozen = task.get_cd, anna.freeze_meter()
+            task.get_cd = lambda box: 11.9 if 1.5 < task.now() < 1.6 else true_cd(box)
+            while task.now() < 3:
+                task.next_frame()
+                self.assertEqual(0.0, frozen())
+
+
 class AnnaEchoTest(unittest.TestCase):
     def perform(self, **state):
         anna = Anna(SimpleNamespace(chars=[], char_config={}), 0, char_type=CharType.SUB_DPS)
@@ -187,6 +248,24 @@ class AnnaEchoTest(unittest.TestCase):
         anna.do_perform()
         self.assertIn('perform_in_form', calls)
         self.assertNotIn('fill_desire', calls)
+
+    def test_form_icon_drawn_late_after_a_plain_switch(self):
+        # 2027-01-01 实机: 平切上来第一眼镰刀图标还没画出来, 变着身攒欲壑白打了 9 秒
+        anna, calls = self.perform()
+        del anna.fill_desire
+        looks = iter([False, False])
+        anna.in_form = lambda: next(looks, True)
+        anna.ember_ready = lambda: False
+        anna.resonance_available = lambda: False
+        anna.check_combat = lambda: None
+        anna.task.click = lambda **kwargs: None
+        frames = []
+        anna.task.next_frame = lambda: frames.append(1)
+        anna.do_perform()
+        self.assertLess(len(frames), 3)
+        self.assertIn('perform_in_form', calls)
+        self.assertNotIn('click_liberation', calls)
+        self.assertEqual(['echo', 'switch'], calls[-2:])
 
     def test_echo_goes_out_before_liberation_when_it_is_ready(self):
         anna, calls = self.perform()

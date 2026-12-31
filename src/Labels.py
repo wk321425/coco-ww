@@ -240,6 +240,7 @@ class Labels(str, Enum):
     lib_ready_spectro = 'lib_ready_spectro'
     lib_ready_wind = 'lib_ready_wind'
     lily_heavy = 'lily_heavy'
+    lily_heavy_tale = 'lily_heavy_tale'
     lily_liberation = 'lily_liberation'
     lily_slumberland = 'lily_slumberland'
     login_account = 'login_account'
@@ -306,3 +307,4 @@ class Labels(str, Enum):
     world_earth_icon = 'world_earth_icon'
     ww = 'ww'
     yangyang_sp = 'yangyang_sp'
+    youhu_no_antique = 'youhu_no_antique'

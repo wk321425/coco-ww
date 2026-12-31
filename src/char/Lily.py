@@ -10,6 +10,13 @@ class Lily(BaseChar):
     FORTE_TIMEOUT = 10
     HEAVY_START_TIMEOUT = 2
     HEAVY_TIMEOUT = 6
+    # 按下 ~0.65 秒进引导, 引导 3.1~4.1 秒(没有幽梦芳香的长)。图标没认出来就从按下起按满这么久。
+    HEAVY_BLIND_HOLD = 5.5
+    HEAVY_TRIES = 2
+    # 终章出手松开后多久去开大招。花(梦之魇影)的终章收得快, 松手 0.5 秒后就会冒出一下普攻(按住没松完的那点),
+    # 要赶在它前面连按大招: 心锁莉的轴这么按, 0.53~0.63 秒放出去, 实机 5 次都没夹普攻。水晶(梦之童话)的没这一下。
+    FINISHER_TAIL = 0.7
+    NIGHTMARE_FINISHER_TAIL = 0.25
     CONCERTO_TIMEOUT = 3
     # 梦乡 (Slumberland) 拦切人, 搬自 ok-ww ef5f68d (#1877)。
     # Slumberland lasts 50s and hides her normal attack, Resonance Skill and
@@ -24,32 +31,72 @@ class Lily(BaseChar):
     # be the tail end of the state. A sighting therefore holds the selector
     # off only briefly instead of for the whole duration.
     SLUMBERLAND_SIGHTING_BLOCK = 10
+    # 切上场 0.1~0.2 秒后「结束梦乡」的按钮才亮, 这之前看不出她在睡。
+    SLUMBERLAND_BUTTON_DELAY = 0.6
+    # 按 R 叫醒: 隔这么久还在睡才再按, 按快了醒来会把真大招放出去。
+    SLUMBERLAND_WAKE_EVERY = 0.6
+    SLUMBERLAND_WAKE_TIMEOUT = 2
+    # 刚放完大招、还没切走的这几秒不叫醒, 摇篮的安魂语还要留给队友。
+    SLUMBERLAND_FRESH = 3
     slumberland_start = 0.0
     slumberland_block = SLUMBERLAND_DURATION
 
     def skip_combat_check(self):
         # Slumberland cannot lock on normally. Keep the short handoff alive
         # while its visible End control is present; switching restores checks.
-        return self.in_slumberland()
+        return self.in_slumberland() or self.slumberland_button_pending()
+
+    def slumberland_button_pending(self):
+        """没变奏刚切上场, 可能在睡但按钮还没亮。这时判脱战会一直按中键找怪, 睡着又锁不上, 能卡十几秒。"""
+        return (self.slumberland_start > 0 and not self.has_intro
+                and self.last_switch_in_time > self.slumberland_start
+                and self.time_elapsed_accounting_for_freeze(self.last_switch_in_time)
+                < self.SLUMBERLAND_BUTTON_DELAY)
+
+    def wake_up(self):
+        """睡着被切上场就按 R 结束梦乡, 不然普攻、E、声骸都没有, 只能干站着。返回醒没醒。
+
+        最好是变奏(永绽)叫醒她, 见 get_switch_priority; 离场 40 秒还没等到变奏, 选人的饿死保护会让她平切上来, 走这里。
+        """
+        if (self.slumberland_start > 0 and not self.has_intro
+                and self.time_elapsed_accounting_for_freeze(self.slumberland_start) < self.SLUMBERLAND_FRESH):
+            return False
+        while self.slumberland_button_pending() and not self.in_slumberland():
+            self.click(interval=0.1)
+            self.task.next_frame()
+        if not self.in_slumberland():
+            return True
+        start = time.time()
+        while time.time() - start < self.SLUMBERLAND_WAKE_TIMEOUT:
+            if self.in_slumberland():
+                self.send_liberation_key()
+            if self.task.wait_until(lambda: self.task.in_team()[0] and not self.in_slumberland(),
+                                    time_out=self.SLUMBERLAND_WAKE_EVERY, settle_time=0.1):
+                self.logger.info(f'Lily woken up with liberation key in {time.time() - start:.2f}s')
+                return True
+        self.logger.warning('Lily still in Slumberland after pressing liberation key')
+        return False
 
     def do_perform(self):
         # Kit: https://ww.nanoka.cc/character/1512/ (E: 13s, Liberation: 25s).
         if self.has_intro:
             self.continues_normal_attack(0.8)
-        if not self.in_slumberland():
-            if self.slumberland_block_active():
+        if self.wake_up():
+            if self.slumberland_start > 0:
                 # Seen awake on field: the state is over, so stop avoiding her.
                 self.slumberland_start = 0.0
                 self.logger.info('Lily awake on field, Slumberland block cleared')
             self.click_echo(time_out=0)
-            self.build_forte()
-            if self.is_mouse_forte_full() or self.is_forte_full():
-                self.perform_heavy()
-            can_liberate = self.task.use_liberation and self.liberation_available()
+            self.finish_heavy()
+            # 终章收尾时大招图标会暗一下, 只看一帧会当成没好、去点普攻
+            can_liberate = self.task.use_liberation and bool(
+                self.liberation_available() or self.task.wait_until(self.liberation_available, time_out=0.45))
             self.fill_concerto(0.8 if can_liberate else 1)
             # Slumberland hides E/echo/normal attacks. Enter it only after the
             # heavy finisher, then pass the healing and Outro buffs to the team.
             liberated = self.click_liberation(wait_if_cd_ready=0, click_f=False)
+            if can_liberate and not liberated and self.liberation_available():
+                liberated = self.click_liberation(wait_if_cd_ready=0, click_f=False)
             if liberated:
                 self.arm_slumberland_block(self.SLUMBERLAND_DURATION)
             if can_liberate and not liberated:
@@ -64,12 +111,15 @@ class Lily(BaseChar):
         # The selector drops NO targets, so it stops visiting a Lily who
         # cannot act. Her Intro ends Slumberland, so an Intro is let through
         # once Cradle Lullaby has lapsed.
-        if self.slumberland_block_active() and (
-                not has_intro
-                or self.time_elapsed_accounting_for_freeze(self.slumberland_start)
-                < self.SLUMBERLAND_INTRO_LOCKOUT):
+        priority = super().get_switch_priority(current_char, has_intro, target_low_con)
+        if not self.slumberland_block_active():
+            return priority
+        if not has_intro or (self.time_elapsed_accounting_for_freeze(self.slumberland_start)
+                             < self.SLUMBERLAND_INTRO_LOCKOUT):
             return SwitchPriority.NO
-        return super().get_switch_priority(current_char, has_intro, target_low_con)
+        # 睡着就等这一下变奏: 永绽叫醒她还送梦香, 这时大招也转好了, 所以排在别人前面。
+        # 主C等太久(MAIN_DPS_MAX_WAIT)和别人报的 MUST 还是压得过它。
+        return max(priority, SwitchPriority.HIGH)
 
     def slumberland_block_active(self):
         return (self.slumberland_start > 0
@@ -109,7 +159,29 @@ class Lily(BaseChar):
         self.logger.warning('Lily Dream Perfume did not fill before timeout')
         return False
 
+    def finish_heavy(self):
+        """攒满梦香 -> 按住重击 -> 终章。终章清空回路条、给香尘, 带着香尘延奏全队才有斑白眠梦;
+        没出终章就开大招会打断引导, 这个增益就没了。按下去被吞了(梦香还满着)就再来一次。"""
+        if not self.build_forte():
+            return False
+        for _ in range(self.HEAVY_TRIES):
+            if self.perform_heavy():
+                return True
+            if not self.is_mouse_forte_full():
+                return False  # 梦香已经用掉了, 不是被吞, 不从头再攒一遍
+        return False
+
+    def heavy_icon_shown(self):
+        """重击位的图标在不在: 从梦香满一直亮到终章出手。每按一次 E 换一种重击, 图标也跟着换:
+        梦之魇影是花(lily_heavy), 梦之童话是水晶(lily_heavy_tale)。"""
+        return bool(self.task.find_one(Labels.lily_heavy, threshold=0.8)
+                    or self.task.find_one(Labels.lily_heavy_tale, threshold=0.7))
+
+    def heavy_channeling(self):
+        return not self.is_mouse_forte_full() and self.heavy_icon_shown()
+
     def heavy_in_progress(self):
+        # 只认梦之魇影。心锁莉的轴拿它分两种重击, 别改成两种都认; 内置代码用 heavy_channeling。
         # Ready and channeling share the same inner flower. The generic full
         # gauge prompt disappears when Dream Perfume has actually been consumed.
         return (not self.is_mouse_forte_full()
@@ -126,22 +198,34 @@ class Lily(BaseChar):
 
     def perform_heavy(self):
         self.check_combat()
+        nightmare = False
+        pressed = time.time()
         self.task.mouse_down()
         try:
             started = bool(self.task.wait_until(
-                self.heavy_in_progress, time_out=self.HEAVY_START_TIMEOUT,
+                self.heavy_channeling, time_out=self.HEAVY_START_TIMEOUT,
                 pre_action=self.check_combat))
-            if not started:
+            if started:
+                nightmare = self.heavy_in_progress()
+                finished = bool(self.task.wait_until(
+                    lambda: not self.heavy_icon_shown(), time_out=self.HEAVY_TIMEOUT,
+                    settle_time=0.15, pre_action=self.check_combat))
+            elif self.is_mouse_forte_full():
+                # 梦香还满着: 按下去那一下被吞了
                 self.logger.warning('Lily heavy channel did not start')
                 return False
-            finished = bool(self.task.wait_until(
-                lambda: not self.heavy_in_progress(), time_out=self.HEAVY_TIMEOUT,
-                settle_time=0.15, pre_action=self.check_combat))
+            else:
+                # 梦香没了, 图标又没认出来: 当作在引导, 按满时长, 不提前松手去开大招
+                self.logger.warning('Lily heavy icon not recognised, holding by time')
+                self.task.wait_until(
+                    lambda: time.time() - pressed >= self.HEAVY_BLIND_HOLD,
+                    time_out=self.HEAVY_BLIND_HOLD, pre_action=self.check_combat)
+                finished = not self.is_mouse_forte_full()
         finally:
             self.task.mouse_up()
         if finished:
             # The prompt disappears at the start of the uninterruptible finisher.
-            self.sleep(0.7)
+            self.sleep(self.NIGHTMARE_FINISHER_TAIL if nightmare else self.FINISHER_TAIL)
             self.logger.info('Lily heavy finisher completed')
         else:
             self.logger.warning('Lily heavy channel did not finish before timeout')
