@@ -257,10 +257,11 @@ RETRY_SAME = 'same'  # 同一队在这个位置再打一次
 RETRY_SWAP = 'swap'  # 换一队在这个位置打
 RETRY_CARD = 'card'  # 同一队换一张增幅回路再打一次(两张估得差不多, 比一比; matrix_cards.close_second)
 RETRY_LUCK = 'luck'  # 打得不差的队同一队、同一张卡再打一次: 估再打一局能多拿的分(retry_gain)够设的门槛
-RETRY_COCO = 'coco'  # 椰果轴凹分: 同一队还用椰果轴再打一次(coco_step)
-RETRY_MIDDLE = 'middle'  # 椰果轴凹满了还没到轮椅轴的估分: 同一队换进阶轴打一次
+RETRY_COCO = 'coco'  # 椰果(进阶)轴凹分: 同一队还用刚才那份轴再打一次(coco_step)
+RETRY_MIDDLE = 'middle'  # 椰果轴凹满了还没到轮椅轴的估分: 同一队换进阶轴打
 RETRY_FLOOR = 'floor'  # 椰果、进阶轴都没到轮椅轴的估分: 同一队换回轮椅(普通)轴打一次保底
 COCO_FLOORS = (KIND_WHEELCHAIR, KIND_NORMAL)  # 椰果轴凹不出来时拿来保底的轴
+MIDDLE_TRIES = 2  # 进阶轴最多打几次(局里倒人重开也算一次, 用户 12-31: 进阶轴也打两次); 椰果轴的次数在设置里
 RETRY_GOOD = 0.75  # 打出估分的这么多成算打得还行(打得还少、看不出它自己平时多少的队; 别的看 Attempt.low)
 RETRY_GOOD_FALLEN = 0.9  # 有人倒了: 到估分九成才算还行
 RETRY_GAP = 0.2  # 比估分(或已有最好的)少不到这一轮一只怪满血分值的这么多成, 不值得再花一局
@@ -369,18 +370,18 @@ def _same_team_axis(axes, candidate):
     return None
 
 
-def coco_step(attempts, floor_expected, limit, extra, middle=False):
+def coco_step(attempts, floor_expected, limit, extra, middle=False, stage=None):
     """椰果轴凹分(12-20 用户: 部分队伍的椰果轴也可以凹几次, 凹出来就是赚了, 凹不出来再用轮椅轴保一下下限)。
-    12-31 用户: 椰果轴凹两次没到, 有进阶轴就再打进阶轴, 还没到再打轮椅轴。
+    12-31 用户: 椰果轴凹两次没到, 有进阶轴就再打进阶轴(也是两次), 还没到再打轮椅轴。
     attempts: 这队用椰果、进阶轴打的几次(按顺序): 最好那次到了轮椅轴从这开打的估分(floor_expected)就是凹出来了,
-    返回 None(不用保底, 往下照打得差不差的规矩); 没到: 凹的次数(局里倒人重开也算一次)不到 limit、再凹一次也还留得出
-    保底那局 → RETRY_COCO(进阶轴打过以后 limit 给 0, 不回头再凹); 有还没打的进阶轴(middle)、也还留得出保底那局 →
-    RETRY_MIDDLE; 不然 RETRY_FLOOR。估不出轮椅轴的分当没到。extra = 这个位置最多多打几次, 打满了 None。"""
+    返回 None(不用保底, 往下照打得差不差的规矩); 没到: 正在用的这种轴打的次数(stage 里的, 没给 = 全部;
+    局里倒人重开也算一次)不到 limit、再打一次也还留得出保底那局 → RETRY_COCO; 有还没打的进阶轴(middle)、也还留得出
+    保底那局 → RETRY_MIDDLE; 不然 RETRY_FLOOR。估不出轮椅轴的分当没到。extra = 这个位置最多多打几次, 打满了 None。"""
     if not attempts or len(attempts) - 1 >= extra:
         return None
     if floor_expected is not None and max(attempt.score for attempt in attempts) >= floor_expected:
         return None
-    tries = sum(1 + attempt.restarts for attempt in attempts)
+    tries = sum(1 + attempt.restarts for attempt in (attempts if stage is None else stage))
     room = len(attempts) + 1 <= extra
     if tries < limit and room:
         return RETRY_COCO

@@ -2280,8 +2280,11 @@ class CocoRuleTest(unittest.TestCase):
         """12-31 用户: 椰果轴凹两次没到 → 进阶轴 → 还没到 → 轮椅轴。"""
         self.assertEqual(coco_step(self.tries(7000), 10000, 2, 4, True), RETRY_COCO)
         self.assertEqual(coco_step(self.tries(7000, 8000), 10000, 2, 4, True), RETRY_MIDDLE)
-        self.assertEqual(coco_step(self.tries(7000, 8000, 9000), 10000, 0, 4, False), RETRY_FLOOR)  # 进阶轴也打过了
-        self.assertIsNone(coco_step(self.tries(7000, 8000, 10500), 10000, 0, 4, False))  # 进阶轴打到了
+        once, twice = self.tries(7000, 8000, 9000), self.tries(7000, 8000, 9000, 9100)  # 后面 1 / 2 次是进阶轴
+        self.assertEqual(coco_step(once, 10000, 2, 4, False, once[2:]), RETRY_COCO)  # 进阶轴也打两次
+        self.assertEqual(coco_step(twice, 10000, 2, 4, False, twice[2:]), RETRY_FLOOR)
+        self.assertEqual(coco_step(once, 10000, 2, 3, False, once[2:]), RETRY_FLOOR)  # 只剩一局: 留给保底
+        self.assertIsNone(coco_step(self.tries(7000, 8000, 10500), 10000, 2, 4, False, self.tries(10500)))  # 进阶轴打到了
         self.assertEqual(coco_step(self.tries(7000, 8000), 10000, 2, 2, True), RETRY_FLOOR)  # 只剩一局: 留给保底
 
     def test_middle_of(self):
@@ -2341,8 +2344,8 @@ class CocoRuleTest(unittest.TestCase):
         task.pools.advanced = []  # 没有椰果轴: 从进阶轴开始
         job = task.coco_job(MatrixJob(MATRIX_SINGULARITY, 5, FIRE), '第 5 队')
         self.assertEqual([job.candidate, job.middle, job.floor], [FIRE_MIDDLE, None, FIRE])
-        self.assertEqual(logs, ['第 5 队: 有椰果轴, 先用它凹(最多 2 次), 没到轮椅轴的估分换进阶轴打一次, 还没到再用轮椅轴打一次保底',
-                                '第 5 队: 有进阶轴, 先用它打一次, 没到轮椅轴的估分再用轮椅轴打一次保底'])
+        self.assertEqual(logs, ['第 5 队: 有椰果轴, 先用它凹(最多 2 次), 没到轮椅轴的估分换进阶轴打(最多 2 次), 还没到再用轮椅轴打一次保底',
+                                '第 5 队: 有进阶轴, 先用它打(最多 2 次), 没到轮椅轴的估分再用轮椅轴打一次保底'])
         task.pools.advanced = [FIRE_COCO]  # 这队没有轮椅轴, 挑到的就是进阶轴: 椰果凹不出来用它保底
         job = task.coco_job(MatrixJob(MATRIX_SINGULARITY, 5, FIRE_MIDDLE), '')
         self.assertEqual([job.candidate, job.middle, job.floor], [FIRE_COCO, None, FIRE_MIDDLE])
@@ -2447,7 +2450,7 @@ class ImproveSlotTest(unittest.TestCase):
             note_slot=lambda slot: calls.append(('定', slot.best_score, len(slot.attempts))),
             leave_slot=lambda slot: calls.append('去下一队') or True)
         bind(task, 'retry_reason', 'fight_notes', 'card_retry', 'luck_retry', 'coco_retry', 'coco_target',
-             'coco_job', 'swap_coco', 'floor_points')
+             'coco_job', 'swap_coco', 'floor_points', 'hard_tries')
         if pages is not None:
             pages.at, pages.score = 'result', first
             pages.attach(task)
@@ -2616,15 +2619,16 @@ class ImproveSlotTest(unittest.TestCase):
         self.assertTrue(any('椰果轴凹了 2 次(7000; 局里重开 1 次)' in line for line in self.logs))
 
     def test_coco_middle_floor(self):
-        """椰果凹满 2 次 → 进阶轴一次 → 轮椅轴保底; 换的几局都带凹的时候那张卡。"""
-        ok, calls, _ = self.make(7000, [8000, 9000, 9500], coco=2, estimates=self.WHEEL, card='通用强化', middle='after')
-        self.assertEqual(self.axes, [KIND_ADVANCED, KIND_NORMAL, KIND_WHEELCHAIR])
-        self.assertEqual(self.budgets, [0, None, None])  # 进阶、轮椅轴那两局有人倒了照常重开
-        self.assertEqual([call for call in calls if call[0] == '编'][1:], [('编', FIRE_LABEL, '通用强化')] * 2)
-        self.assertEqual(calls[-2:], [('定', 9500, 4), '去下一队'])
-        self.assertTrue(any('椰果轴凹了 2 次(7000、8000), 没到轮椅轴估的 10000 → 换进阶轴打一次' in line
+        """椰果凹满 2 次 → 进阶轴 2 次 → 轮椅轴保底; 换的几局都带凹的时候那张卡。"""
+        ok, calls, _ = self.make(7000, [8000, 9000, 9100, 9500], coco=2, estimates=self.WHEEL, card='通用强化', middle='after')
+        self.assertEqual(self.axes, [KIND_ADVANCED, KIND_NORMAL, KIND_NORMAL, KIND_WHEELCHAIR])
+        self.assertEqual(self.budgets, [0, 1, 0, None])  # 进阶轴局里倒人重开也算一次; 轮椅轴那局照常重开
+        self.assertEqual([call for call in calls if call[0] == '编'][1:], [('编', FIRE_LABEL, '通用强化')] * 3)
+        self.assertEqual(calls[-2:], [('定', 9500, 5), '去下一队'])
+        self.assertTrue(any('进阶轴再打一次' in line for line in self.logs), self.logs)
+        self.assertTrue(any('椰果轴凹了 2 次(7000、8000), 没到轮椅轴估的 10000 → 换进阶轴打' in line
                             and '保底' not in line for line in self.logs), self.logs)
-        self.assertTrue(any('椰果轴凹了 2 次(7000、8000), 进阶轴打了 1 次(9000), 没到轮椅轴估的 10000 → 换轮椅轴打一次保底' in line
+        self.assertTrue(any('椰果轴凹了 2 次(7000、8000), 进阶轴打了 2 次(9000、9100), 没到轮椅轴估的 10000 → 换轮椅轴打一次保底' in line
                             for line in self.logs), self.logs)
 
     def test_middle_hits(self):
@@ -2634,10 +2638,10 @@ class ImproveSlotTest(unittest.TestCase):
         self.assertTrue(any('进阶轴打出 10500' in line and '不用保底' in line for line in self.logs), self.logs)
 
     def test_middle_first(self):
-        """没有椰果轴: 进阶轴打一次, 没到就轮椅轴保底, 不再凹。"""
-        ok, calls, _ = self.make(7000, [9500], coco=2, estimates=self.WHEEL, middle='first')
-        self.assertEqual(self.axes, [KIND_WHEELCHAIR])
-        self.assertTrue(any('进阶轴打了 1 次(7000), 没到轮椅轴估的 10000 → 换轮椅轴打一次保底' in line for line in self.logs))
+        """没有椰果轴: 进阶轴打两次(次数不跟椰果轴的设置走), 没到就轮椅轴保底。"""
+        ok, calls, _ = self.make(7000, [8000, 9500], coco=5, estimates=self.WHEEL, middle='first')
+        self.assertEqual(self.axes, [KIND_NORMAL, KIND_WHEELCHAIR])
+        self.assertTrue(any('进阶轴打了 2 次(7000、8000), 没到轮椅轴估的 10000 → 换轮椅轴打一次保底' in line for line in self.logs))
         ok, calls, _ = self.make(10500, [], coco=2, estimates=self.WHEEL, middle='first')
         self.assertEqual(self.axes, [])
 

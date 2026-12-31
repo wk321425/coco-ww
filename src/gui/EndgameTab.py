@@ -2787,7 +2787,7 @@ class EndgameTab(CustomTab):
         retry.addWidget(QLabel('分也重打'))
         retry.addWidget(QLabel('椰果轴凹'))
         self.matrix_coco_box = NumberBox(2, 0, 9)
-        self.matrix_coco_box.setToolTip('有椰果轴的队先用它凹, 最多凹这么多次; 没到轮椅轴的估分就换进阶轴打一次(有的话), 还没到'
+        self.matrix_coco_box.setToolTip('有椰果轴的队先用它凹, 最多凹这么多次; 没到轮椅轴的估分就换进阶轴打两次(有的话), 还没到'
                                         '用轮椅轴打一次保底。0 = 不凹')
         self.matrix_coco_box.valueChanged.connect(
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_COCO, int(value)))
