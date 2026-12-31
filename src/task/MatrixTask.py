@@ -27,17 +27,17 @@
 「重置全部」任何时候都不点; 弹出来的确认框里写着重置/清空的一律点取消(下面重打那一处除外)。
 两种打法(「自动打本」页每个本各选各的, settings.mode_style): 按配队表 = 上面这套原来的规矩, 奇点扩张照表上排的一队队打
 (手选的、自动的都照, 有人上不了才现挑, 见 matrix_run.choose_team 的 table);
-全自动分析(12-14 用户要的分支) = 不看手选, 用出分模型(matrix_model)挑队排先后, 没单独选增幅的队按主C体系选卡,
-打差了重打或换队(下面)。奇点扩张两种打法每队开打前都读这期的怪、现在打到哪, 每局记下来给出分模型学
+全自动分析(12-14 用户要的分支) = 不看手选(配队表上手选的增幅也不看), 用出分模型(matrix_model)挑队排先后、按伤害构成选卡,
+打差了重打或换队(下面); 重打几次、凹几次、避不避怪抗都是程序自己定的, 页面上不设(12-31 用户要的)。奇点扩张两种打法每队开打前都读这期的怪、现在打到哪, 每局记下来给出分模型学
 (按配队表只记、不拿它挑队, 12-14 用户要的; 只编队不开打的按配队表不读, 见 reads_model)。
 打差了重打(12-14 用户要的, 只在全自动分析): 一队打完比出分模型估的少得多(或有人倒了), 就在这个位置重打: 结算页「返回」回这个位置的编队页
 再打; 重打完点「下一队伍」弹「成绩确认」覆盖框, 新的分高点确认、不然取消, 都进下一队; 还要再打就回主页选中这一行点
 「重新挑战」(提示框写着保存了才清记录, 只对最后打的那队这么做)。同一队打两次还不行换一队(椰果轴和轮椅轴分开数), 最多试三队, 留分最高的。
 重打不多扣疲劳: 只算留下的那次。规矩见 matrix_run.next_try。
 打得不差也再打(12-18 用户要的): 按这队一局的分上下浮动多少(出分模型学的), 估同一队带同一张卡再打一局比现在的记录
-多拿多少分(matrix_run.retry_gain), 够「再打一局至少多拿」(默认 1000 分)就再打, 一个位置连同打差了的一共最多多打
-「打差了重打几次」(页面上叫每队最多重打几次)。分高的强队一局浮动的分多, 主要是它们会再打。
-增幅回路(12-15 用户要的, 全自动分析没单独选卡的队): 每期第一次打开增幅回路页读四张卡的说明, 拆成效果
+多拿多少分(matrix_run.retry_gain), 够 LUCK_GAIN(1000 分)就再打, 一个位置连同打差了的一共最多多打
+SLOT_RETRIES 次。分高的强队一局浮动的分多, 主要是它们会再打。
+增幅回路(12-15 用户要的, 全自动分析): 每期第一次打开增幅回路页读四张卡的说明, 拆成效果
 (matrix_cards), 按这队的伤害构成(damage_profile 的角色标签)算每张卡让这队伤害乘多少, 选最大的, 日志里写排名;
 队里有双模态的人先带模态对应的那张(爱弥斯聚爆 → 异常效应, 震谐 → 谐度破坏; matrix_model.prefer_mode_card);
 最好的两张估得差不多(差不到 4%)、这队这期没带第二张打过, 就在这个位置换第二张再打一次(不多扣疲劳), 留分高的,
@@ -77,11 +77,11 @@ from src.endgame.formation import (
 from src.endgame.last_runs import save_last_run
 from src.endgame.matrix_aid import AID_MEMBERS, aid_groups, fatigue_spent, full_fatigue
 from src.endgame.matrix_run import (
-    BOOSTS_TITLE_RE, FULL_LEVEL, LOW_CHOICES, LOW_TEMPLATE, MATRIX_TITLE_RE, MIDDLE_TRIES, OVERWRITE_RE,
-    PAGE_BOOSTS, PAGE_BUFF,
+    BOOSTS_TITLE_RE, COCO_TRIES, FULL_LEVEL, LOW_CHOICES, LOW_TEMPLATE, LUCK_GAIN, MATRIX_TITLE_RE, MIDDLE_TRIES,
+    OVERWRITE_RE, PAGE_BOOSTS, PAGE_BUFF,
     PAGE_DIALOG, PAGE_HUB, PAGE_LIST, PAGE_MAIN, PAGE_MATRIX, PAGE_OVERWRITE, PAGE_PERIODIC, PAGE_RESULT, PAGE_TEAM,
     PAGE_UNKNOWN, PAGE_WORLD, PORTRAIT_Y, RECHALLENGE_RE, RETRY_CARD, RETRY_COCO, RETRY_FLOOR, RETRY_LUCK,
-    RETRY_MIDDLE, RETRY_SAME, RETRY_SWAP, Attempt,
+    RETRY_MIDDLE, RETRY_SAME, RETRY_SWAP, SLOT_RETRIES, Attempt,
     MatrixResult, Page, any_team_left, check_team_score, coco_of, coco_step, middle_of,
     choose_team, fill_result, find_team_row, handpicked, is_low, next_try, parse_current_score, parse_members, parse_overwrite,
     parse_page, parse_result, parse_sub, parse_team_info, parse_total_score, portrait_x, refund, resist_zh,
@@ -321,10 +321,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     CONFIG_LEVEL = '低于几级算没练'
     CONFIG_LOW = '没练的角色'
     CONFIG_TEMPLATES = '这些角色也用模板'
-    CONFIG_RETRY = '打差了重打几次'  # 页面上叫「每队最多重打几次」, 键名不改(存着的设置照用)
-    CONFIG_LUCK = '再打一局至少多拿'
     CONFIG_TARGET = '总积分到多少就停'
-    CONFIG_COCO = '椰果轴凹几次'
 
     game_to_front = True
 
@@ -362,30 +359,22 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.CONFIG_LEVEL: FULL_LEVEL,
             self.CONFIG_LOW: LOW_TEMPLATE,
             self.CONFIG_TEMPLATES: '',
-            self.CONFIG_RETRY: 4,
-            self.CONFIG_LUCK: 1000,
             self.CONFIG_TARGET: 0,
-            self.CONFIG_COCO: 2,
         })
         self.config_type[self.CONFIG_SUB] = {'type': 'drop_down', 'options': list(SUB_CHOICES)}
         self.config_type[self.CONFIG_LOW] = {'type': 'drop_down', 'options': list(LOW_CHOICES)}
         self.config_description.update({
             self.CONFIG_SUB: '奇点扩张能打很多队(打到疲劳用完); 稳态协议会复写, 「自动打本」矩阵页签勾了「打稳态协议」才打',
-            self.CONFIG_BUFF: '配队表里没单独选增幅的队用这个: 按从左到右的位置(1~4); 点不上就往后顺延',
+            self.CONFIG_BUFF: '按配队表打, 配队表里没单独选增幅的队用这个: 按从左到右的位置(1~4); 点不上就往后顺延',
             self.CONFIG_MAX: '0 = 打到疲劳用完',
-            self.CONFIG_RESIST: '怪抗某个属性时, 先上主C不是这个属性的队; 按配队表打奇点扩张时照表打, 只有现挑的队看它',
+            self.CONFIG_RESIST: '按配队表打, 现挑的队(表上的上不了)看它: 怪抗某个属性时, 先上主C不是这个属性的队; '
+                                '全自动分析总是避开',
             self.CONFIG_REHEARSAL: '只给下一队编好队、选好增幅, 不点前往(先看编得对不对)',
             self.CONFIG_SHOTS: '每队的编队、结算画面存到 screenshots/matrix',
             self.CONFIG_LEVEL: '编队时读卡上自己练到几级, 低于这个算没练',
             self.CONFIG_LOW: '没练的角色上场时从「模板角色」里选(90 级, 继承原角色的共鸣链), 或者不上场',
             self.CONFIG_TEMPLATES: '另外点名从「模板角色」里选的人(四星、不常用的), 例: 秧秧, 桃祈',
-            self.CONFIG_RETRY: '全自动分析打奇点扩张: 一队打得比估的少很多(或有人倒了)就在这个位置再打, 同一队两次还不行'
-                               '换一队, 留分最高的那次(重打不多扣疲劳); 这是一个位置最多多打几次, 0 = 不重打',
-            self.CONFIG_LUCK: '全自动分析打奇点扩张: 打得不差的队按它一局的分上下浮动多少, 估同一队再打一局比现在的记录'
-                              '多拿多少分, 够这个数就再打(覆盖框留高的, 不多扣疲劳, 一局三四分钟); 0 = 打得不差就不再打',
             self.CONFIG_TARGET: '奇点扩张总积分到这个数就停(拿满档位就够时用): 强的队先上, 不重打; 0 = 不停',
-            self.CONFIG_COCO: '全自动分析打奇点扩张: 有椰果轴的队先用它凹, 最多凹这么多次(局里倒人重开也算一次); 没到轮椅轴的估分'
-                              f'就换进阶轴打(有的话, 最多 {MIDDLE_TRIES} 次), 还没到用轮椅轴打一次保底, 覆盖框留高的; 0 = 不凹',
         })
         self.add_first_run_alert('自动矩阵会真的一队队开打, 每上一次队每人扣 1 点疲劳(这期内不会恢复)。'
                                  '第一次建议先勾「只编队不开打」, 看编得对不对。')
@@ -589,10 +578,17 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         return True
 
     def buff_position(self):
+        """没有选哪张卡时用第几个: 按配队表照设置, 全自动分析第一个(算不出选哪张的时候)。"""
+        if self.auto:
+            return 1
         try:
             return min(4, max(1, int(self.config.get(self.CONFIG_BUFF) or 1)))
         except (TypeError, ValueError):
             return 1
+
+    def avoid_resisted(self):
+        """避不避开怪抗的属性: 按配队表照设置, 全自动分析总是避开。"""
+        return self.auto or bool(self.config.get(self.CONFIG_RESIST, True))
 
     # ---------------- 主流程 ----------------
 
@@ -851,7 +847,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         if progress is None:
             self.log_info(f'没读出现在打到第几轮、哪只、剩多少血, {fallback}')
             return None
-        return MatrixState(self.season, progress, self.store, resist=bool(self.config.get(self.CONFIG_RESIST, True)),
+        return MatrixState(self.season, progress, self.store, resist=self.avoid_resisted(),
                            templates=self.templates_for, fixed=self.fixed_lineups, code_of=self.code_of)
 
     def code_of(self, entry):
@@ -1077,7 +1073,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 self.check_aid()
             job, notes = choose_team(self.sub, number, self.pools, self.fatigue, info.resisted, self.excluded(),
                                      self.rover_form, self.preferred(number),
-                                     avoid_resist=bool(self.config.get(self.CONFIG_RESIST, True)),
+                                     avoid_resist=self.avoid_resisted(),
                                      remaining=self.remaining_teams(index), state=state,
                                      strong_first=bool(self.target_score()), aids=len(self.aid_groups),
                                      table=self.table_rows())
@@ -1473,7 +1469,9 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         return False
 
     def buff_choice(self, job):
-        """配队表里给这队单独选的增幅回路(卡名 / 位置 1~4); None = 用默认的第几个。"""
+        """配队表里给这队单独选的增幅回路(卡名 / 位置 1~4); None = 没选, 用默认的第几个。全自动分析不看(12-31 用户)。"""
+        if self.auto:
+            return None
         return stored_choice(self.settings, self.sub, job.candidate.members, job.entry.rover_form)
 
     def read_buff_titles(self):
@@ -1519,7 +1517,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 logger.warning(f'matrix cards: save failed: {e}')
 
     def pick_card(self, job, titles):
-        """全自动分析、配队表里没单独选卡的队: 按伤害构成算这期每张卡让这队伤害乘多少(加上学到的修正), 挑最大的,
+        """全自动分析: 按伤害构成算这期每张卡让这队伤害乘多少(加上学到的修正), 挑最大的,
         有双模态的人先带模态对应的那张(matrix_model.prefer_mode_card);
         这期的卡没读到说明就按主C的体系挑(matrix_model.card_for)。返回卡名, 挑不出 None(用默认第几个)。
         按定位凑的、凑数的队固定选第一个, 也不换卡重打比(用户 12-30: 辅助能挂效应就选了加效应的卡, 主C吃不到)。"""
@@ -1554,7 +1552,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     def set_buff(self, job, retry=False):
         """编队页右边的方块 → 增幅回路页, 选这队要的那张(配队表里单独选的, 没选的用默认第几个): 点卡身, 看它边框变亮白
         (点中); 点不上就往后顺延, 再点「确认」回编队页。要的那张就是这队已经装着的(右上角「已选择」)就不用点, 直接关掉。
-        全自动分析、配队表里没单独选的: 按这队的伤害构成算每张卡的增伤倍数挑最大的(pick_card)。
+        全自动分析不看配队表里选的: 按这队的伤害构成算每张卡的增伤倍数挑最大的(pick_card)。
         retry: 重打这个位置(setup_retry)。点了方块打不开增幅回路、方块里已经有卡就照用: 重打时装着的是这个位置上一次带的,
         记它的卡名(12-18 实机: 心锁莉再打那局没打开, 记录里卡名空着, 比卡、估再打都对不上); 不是重打的不知道是哪张。
         job.aid: 这队该用算力支援, 先去特殊回路献祭(use_aid), 用不上再照平常的选。"""
@@ -1590,7 +1588,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         if forced:  # 重打比卡 / 打得不差再打: 这次带指定的那张
             choice = forced
             self.log_info(f'这次换「{forced}」打, 和上一次比' if forced != previous else f'这次照样带「{forced}」')
-        elif choice is None and self.auto:  # 全自动分析: 没单独选增幅的队按伤害构成挑
+        elif choice is None and self.auto:  # 全自动分析: 按伤害构成挑
             try:
                 choice = self.pick_card(job, titles if any(titles) else known)
             except Exception as e:  # noqa: BLE001 算不了用默认第几个
@@ -2384,34 +2382,30 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     # ---------------- 打差了重打 / 换队 ----------------
 
     def retry_limit(self):
-        if self.sub != MATRIX_SINGULARITY or not self.auto:
-            return 0
-        try:
-            return max(0, int(self.config.get(self.CONFIG_RETRY, 0) or 0))
-        except (TypeError, ValueError):
-            return 0
+        """一个位置最多多打几次; 只有全自动分析打奇点扩张才重打。"""
+        return SLOT_RETRIES if self.sub == MATRIX_SINGULARITY and self.auto else 0
+
+    def slot_retries(self, slot):
+        """这个位置最多多打几次: retry_limit; 椰果、进阶、轮椅三级都有的队, 进阶轴那几次另算, 不然轮椅轴打差了没得补、
+        也没得换队。"""
+        limit = self.retry_limit()
+        if all(job.middle is None for job in slot.jobs):
+            return limit
+        if slot.middle is not None:  # 进阶轴还没打: 先给它留着
+            return limit + MIDDLE_TRIES
+        return limit + sum(job.entry.is_middle for job in slot.jobs[slot.coco_from:])
 
     def luck_threshold(self):
         """打得不差的队再打一局至少要估多拿这么多分才打; 0 = 不这么打。只有全自动分析打奇点扩张才有。"""
-        if self.retry_limit() <= 0:
-            return 0
-        try:
-            return max(0, int(self.config.get(self.CONFIG_LUCK, 0) or 0))
-        except (TypeError, ValueError):
-            return 0
+        return LUCK_GAIN if self.retry_limit() > 0 else 0
 
     def coco_limit(self):
         """有椰果轴的队先用它凹几次(算上第一次, 局里倒人重开也算一次); 0 = 不凹(进阶轴也不先打)。要能重打才凹(凹不出来要留一局保底),
         「到多少分停」时不重打, 也不凹。"""
-        if self.retry_limit() <= 0 or self.target_score():
-            return 0
-        try:
-            return max(0, int(self.config.get(self.CONFIG_COCO, 0) or 0))
-        except (TypeError, ValueError):
-            return 0
+        return 0 if self.retry_limit() <= 0 or self.target_score() else COCO_TRIES
 
     def hard_tries(self, entry):
-        """凹分时这种轴最多打几次: 进阶轴 MIDDLE_TRIES, 椰果轴照设置。"""
+        """凹分时这种轴最多打几次。"""
         return MIDDLE_TRIES if entry.is_middle else self.coco_limit()
 
     def coco_job(self, job, label):
@@ -2446,7 +2440,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                                          tuple(self.templates_for(members)), None, self.season.boosts,
                                          self.season.card_list(), card or job.card or None, code=self.code_of(entry),
                                          season=self.season.key)
-            resist = bool(self.config.get(self.CONFIG_RESIST, True))
+            resist = self.avoid_resisted()
             low = low_points(profile, start, self.season, resist, self.roster)
             profile = raise_to_floor(profile, start, self.season, resist, self.roster)
             return simulate_fight(profile.strength, profile, start, self.season, resist=resist).points, low
@@ -2474,6 +2468,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         moved = False  # 离开了第一次的结算页
         try:
             while True:
+                extra = self.slot_retries(slot)
                 step, gain = self.coco_retry(slot, extra), None
                 if step is not None:
                     target, expected = self.coco_target(step, slot)
@@ -2623,7 +2618,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
 
     def luck_retry(self, slot, extra):
         """这个位置打得不差、还能再打: 分最高的那次的队带同一张卡再打一局, 估比现在的记录多拿多少分(matrix_run.retry_gain:
-        按这队同一张卡在同一个位置重打的浮动、模型估的分和这个位置打出来的几次; 打崩的那几次不算), 够「再打一局至少多拿」才打。
+        按这队同一张卡在同一个位置重打的浮动、模型估的分和这个位置打出来的几次; 打崩的那几次不算), 够 luck_threshold 才打。
         -> (要打的 MatrixJob, 估分, 估多拿的分); 不打 (None, None, 估多拿的分)。"""
         threshold = self.luck_threshold()
         if threshold <= 0 or len(slot.attempts) - 1 >= extra or self.store is None:
@@ -2662,12 +2657,12 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 lead = lead_of(tried.order, self.roster, tried.entry.rover_form)
                 banned.update([lead] if lead else tried.order)
             state = MatrixState(self.season, slot.start, self.store,
-                                resist=bool(self.config.get(self.CONFIG_RESIST, True)), templates=self.templates_for,
+                                resist=self.avoid_resisted(), templates=self.templates_for,
                                 fixed=list(self.fixed_lineups), code_of=self.code_of)
             resisted = slot.info.resisted if slot.info is not None else ()
             try:
                 job, _notes = choose_team(self.sub, slot.number, self.pools, view, resisted, banned, self.rover_form,
-                                          (), avoid_resist=bool(self.config.get(self.CONFIG_RESIST, True)),
+                                          (), avoid_resist=self.avoid_resisted(),
                                           remaining=self.remaining_teams(slot.index), state=state)
             except Exception as e:  # noqa: BLE001 挑不出就不换
                 logger.warning(f'matrix retry: choose failed: {e}')

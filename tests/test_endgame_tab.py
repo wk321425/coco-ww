@@ -188,31 +188,12 @@ class EndgameTabTest(unittest.TestCase):
         tab._sync_matrix_options()
         self.assertEqual((tab.matrix_level_box.value(), tab.matrix_low_combo.currentText()), (90, LOW_TEMPLATE))
 
-    def test_matrix_retry_option(self):
-        """自动矩阵「每队最多重打几次」「估计多拿多少分也重打」「椰果轴凹几次」: 存在矩阵任务的设置里,
-        没设过是 4 次、1000 分、2 次。"""
-        from types import SimpleNamespace
-        from src.task.MatrixTask import MatrixTask
-        tab = self.make_tab()
-        task = SimpleNamespace(config={MatrixTask.CONFIG_RETRY: 2, MatrixTask.CONFIG_LUCK: 3000,
-                                       MatrixTask.CONFIG_COCO: 3}, info={})
-        tab._task_of = lambda cls: task if cls is MatrixTask else None
-        tab._sync_matrix_options()
-        boxes = (tab.matrix_retry_box, tab.matrix_luck_box, tab.matrix_coco_box)
-        self.assertEqual(tuple(box.value() for box in boxes), (2, 3000, 3))
-        for box in boxes:
-            box.setValue(0)
-        self.assertEqual(tuple(task.config[key] for key in (MatrixTask.CONFIG_RETRY, MatrixTask.CONFIG_LUCK,
-                                                             MatrixTask.CONFIG_COCO)), (0, 0, 0))
-        task.config = {}
-        tab._sync_matrix_options()
-        self.assertEqual(tuple(box.value() for box in boxes), (4, 1000, 2))
-
     def test_style_per_mode(self):
         """打法每个本各选各的: 全自动分析的配队表不看手选(手选的留着, 换回按配队表又用上), 点格子不开选人面板,
-        「全部改回自动」、矩阵加队藏起来; 自动打那张卡的说明跟着换, 全自动分析的矩阵才有「打差了重打」。"""
+        「全部改回自动」、矩阵加队藏起来; 自动打那张卡的说明跟着换; 全自动分析的矩阵不看增幅、
+        避开怪抗(12-31 用户: 都按自己的推理来)。"""
         from src.endgame.settings import STYLE_AUTO, STYLE_PLAN, mode_style, style_from_label, style_label
-        from src.gui.EndgameTab import RUN_CAPTIONS, TEAM_COLUMN
+        from src.gui.EndgameTab import BUFF_COLUMN, RUN_CAPTIONS, TEAM_COLUMN
         teams = [('Hsin', 'Lily', 'Suoming'), ('Aemeath', 'Linnai', 'Mornye'), ('Lucy', 'Rebecca', 'Verina')]
         tab = self.make_tab()
         self.use(tab, *(name for team in teams for name in team))
@@ -236,7 +217,13 @@ class EndgameTabTest(unittest.TestCase):
 
         self.assertIn('(手选)', slot_text())
         self.assertEqual(tab.style_combo.currentText(), STYLE_PLAN)
-        self.assertTrue(all(widget.isHidden() for widget in tab.matrix_retry_widgets))
+        self.assertFalse(any(widget.isHidden() for widget in tab.matrix_plan_widgets))
+        tab.options['matrix_buffs'] = {team_key(MATRIX_SINGULARITY, first.entry.members): 2}
+
+        def buff_cell():
+            return tab.plan_table.cellWidget(tab.plan.rows.index(row_of(first.key)), BUFF_COLUMN)
+
+        self.assertTrue(buff_cell().isEnabled())
         self.assertEqual(tab.matrix_caption.text(), RUN_CAPTIONS[MODE_MATRIX][STYLE_PLAN])
         # 下拉里全自动分析标着「测试」, 存盘的还是原来的值
         self.assertIn('测试', style_label(STYLE_AUTO))
@@ -250,7 +237,9 @@ class EndgameTabTest(unittest.TestCase):
         self.assertTrue(tab.auto_button.isHidden())
         self.assertTrue(tab.advanced_check.isHidden() and tab.generic_check.isHidden())  # 这两个开关全自动不看
         self.assertTrue(tab.add_team_buttons[MATRIX_SINGULARITY].isHidden())
-        self.assertFalse(any(widget.isHidden() for widget in tab.matrix_retry_widgets))
+        self.assertTrue(all(widget.isHidden() for widget in tab.matrix_plan_widgets))
+        self.assertEqual((buff_cell().currentText(), buff_cell().isEnabled()), ('自动', False))  # 手选的增幅也不看
+        self.assertEqual(list(tab.options['matrix_buffs'].values()), [2])  # 留着, 换回按配队表又用上
         self.assertEqual(tab.matrix_caption.text(), RUN_CAPTIONS[MODE_MATRIX][STYLE_AUTO])
         with mock.patch('src.gui.EndgameTab.show_toast') as toast, \
                 mock.patch.object(tab.team_picker, 'open_for') as opened:
