@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PySide6.QtCore import Qt
+
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -59,18 +61,39 @@ class TeamListTest(unittest.TestCase):
             self.assertFalse(team_matches_search(query, order, names), query)
 
     def make_tab(self):
-        from src.gui.CharacterCodeTab import CharacterCodeTab
-        with mock.patch.object(CharacterCodeTab, 'tr', lambda self, text: text):
-            tab = CharacterCodeTab()
-        self.addCleanup(self.dispose, tab)
-        return tab
+        """只有队伍列表和搜索框的页面: 方法用真的, 别的都不建。
 
-    @staticmethod
-    def dispose(tab):
-        """当场销毁: 留给垃圾回收的话, 页面装在 QApplication 上的触屏过滤器拆到一半还会被别的测试触发, 整个进程崩掉。"""
-        from PySide6.QtCore import QCoreApplication, QEvent
-        tab.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        不建整个 CharacterCodeTab: 它销毁以后, 同一个进程里排在后面的界面测试会偶尔崩掉(发版的测试就停在那)。"""
+        from PySide6.QtWidgets import QLineEdit, QListWidget
+        from src.gui.CharacterCodeTab import CharacterCodeTab, TeamListDelegate
+
+        class Page:
+            _refresh_team_list = CharacterCodeTab._refresh_team_list
+            _apply_team_filter = CharacterCodeTab._apply_team_filter
+            _team_row = CharacterCodeTab._team_row
+            _mark_team_state = staticmethod(CharacterCodeTab._mark_team_state)
+            _update_switch_all_button = _update_code_mode_button = lambda self, *args: None
+
+            def __init__(self):
+                self.current_team = None
+                self.team_list = QListWidget()
+                self.team_list.setItemDelegate(TeamListDelegate(self.team_list))
+                self.team_search_edit = QLineEdit()
+                self.team_search_edit.textChanged.connect(self._apply_team_filter)
+                self.team_list.currentRowChanged.connect(self._team_selected)
+
+            def tr(self, text):
+                return text
+
+            def _team_selected(self, row):
+                self.current_team = tuple(self.team_list.item(row).data(Qt.UserRole))
+
+        page = Page()
+        page._refresh_team_list()
+        # 真的画一遍: 头像、圆点、分隔线这些出错会在这里报
+        page.team_list.resize(276, 400)
+        self.assertFalse(page.team_list.grab().isNull())
+        return page
 
     def test_filter_keeps_the_open_team(self):
         from src.gui.CharacterCodeTab import TEAM_GROUP_START_ROLE, TEAM_ORDER_ROLE
