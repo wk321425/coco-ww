@@ -1,4 +1,4 @@
-"""导出窗口里队伍配置(场景/号位/样本/共效)那些字的翻译, translate_ui 找不到时查这里。
+"""导出窗口里队伍配置(场景/定位/号位/样本/共效)那些字的翻译, translate_ui 找不到时查这里。
 
 键是英文原文(TeamDetails 和 CharacterCodeTab 里写的), 带 {占位} 的整句翻, 语序各语言自己排。
 """
@@ -8,6 +8,8 @@ TEAM_DETAILS_TRANSLATIONS = {
         "R{refine}": "{refine}精",
         "Scene": "场景", "All Scenes": "全部场景", "Untagged": "未标注",
         "Matrix": "矩阵", "Tower": "深塔", "Wastes": "海墟", "4C farming": "刷4C", "General": "通用",
+        "Rotation type": "定位", "Hardcore": "椰果", "Advanced": "进阶", "Easy": "轮椅", "Wastes 1st half": "海墟上半",
+        "Rotation type: {value}": "定位：{value}", "Pick a rotation type": "选一个定位",
         "Spectro Rover": "光主", "Aero Rover": "风主", "Havoc Rover": "暗主", "Electro Rover": "雷主",
         "Any weapon": "武器不限", "Signature R{refine}": "专武{refine}精", "{weapon} R{refine}": "{weapon} {refine}精",
         "No requirement": "不要求",
@@ -32,6 +34,8 @@ TEAM_DETAILS_TRANSLATIONS = {
         "R{refine}": "{refine}精",
         "Scene": "場景", "All Scenes": "全部場景", "Untagged": "未標註",
         "Matrix": "矩陣", "Tower": "深塔", "Wastes": "海墟", "4C farming": "刷4C", "General": "通用",
+        "Rotation type": "定位", "Hardcore": "椰果", "Advanced": "進階", "Easy": "輪椅", "Wastes 1st half": "海墟上半",
+        "Rotation type: {value}": "定位：{value}", "Pick a rotation type": "選一個定位",
         "Spectro Rover": "光主", "Aero Rover": "風主", "Havoc Rover": "暗主", "Electro Rover": "雷主",
         "Any weapon": "武器不限", "Signature R{refine}": "專武{refine}精", "{weapon} R{refine}": "{weapon} {refine}精",
         "No requirement": "不要求",
@@ -56,6 +60,8 @@ TEAM_DETAILS_TRANSLATIONS = {
         "R{refine}": "R{refine}",
         "Scene": "コンテンツ", "All Scenes": "すべてのコンテンツ", "Untagged": "未設定",
         "Matrix": "マトリックス", "Tower": "深塔", "Wastes": "海墟", "4C farming": "4C周回", "General": "汎用",
+        "Rotation type": "タイプ", "Hardcore": "極限", "Advanced": "上級", "Easy": "お手軽", "Wastes 1st half": "海墟前半",
+        "Rotation type: {value}": "タイプ：{value}", "Pick a rotation type": "タイプを選んでください",
         "Spectro Rover": "回折漂泊者", "Aero Rover": "気動漂泊者", "Havoc Rover": "消滅漂泊者",
         "Electro Rover": "電導漂泊者",
         "Any weapon": "武器自由", "Signature R{refine}": "専用武器R{refine}", "{weapon} R{refine}": "{weapon} R{refine}",
@@ -83,6 +89,8 @@ TEAM_DETAILS_TRANSLATIONS = {
         "R{refine}": "R{refine}",
         "Scene": "콘텐츠", "All Scenes": "전체 콘텐츠", "Untagged": "미지정",
         "Matrix": "매트릭스", "Tower": "심연의 탑", "Wastes": "해허", "4C farming": "4C 파밍", "General": "범용",
+        "Rotation type": "유형", "Hardcore": "극한", "Advanced": "고급", "Easy": "간편", "Wastes 1st half": "해허 전반",
+        "Rotation type: {value}": "유형: {value}", "Pick a rotation type": "유형을 고르세요",
         "Spectro Rover": "회절 방랑자", "Aero Rover": "기류 방랑자", "Havoc Rover": "인멸 방랑자",
         "Electro Rover": "전도 방랑자",
         "Any weapon": "무기 무관", "Signature R{refine}": "전용 무기 R{refine}", "{weapon} R{refine}": "{weapon} R{refine}",
@@ -110,6 +118,8 @@ TEAM_DETAILS_TRANSLATIONS = {
         "R{refine}": "R{refine}",
         "Scene": "Modo", "All Scenes": "Todos los modos", "Untagged": "Sin etiqueta",
         "Matrix": "Matriz", "Tower": "Torre", "Wastes": "Ruinas", "4C farming": "Farmeo 4C", "General": "General",
+        "Rotation type": "Tipo", "Hardcore": "Extrema", "Advanced": "Avanzada", "Easy": "Fácil", "Wastes 1st half": "Ruinas 1.ª mitad",
+        "Rotation type: {value}": "Tipo: {value}", "Pick a rotation type": "Elige un tipo",
         "Spectro Rover": "Vagabundo Espectro", "Aero Rover": "Vagabundo Aero", "Havoc Rover": "Vagabundo Destrucción",
         "Electro Rover": "Vagabundo Electro",
         "Any weapon": "Cualquier arma", "Signature R{refine}": "Arma exclusiva R{refine}",

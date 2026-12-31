@@ -41,6 +41,7 @@ from src.char.CustomCharLoader import (
 )
 from src.char.TeamDetails import (
     MAX_CHAIN, MAX_REFINE, MAX_WEAPON_NAME, ROVER_FORM_TEXT, ROVER_FORMS, SCENE_GENERAL, SCENE_TEXT, SCENES,
+    STYLE_TEXT, STYLES, code_style,
     WEAPON_ANY, WEAPON_OTHER, WEAPON_SIGNATURE, DetailsError, bump_version, card_html, clean_details,
     compose_description, guess_rover_form, has_signature, load_export_drafts, parse_legacy_description,
     read_details, rover_form_element, save_export_draft,
@@ -838,7 +839,7 @@ def rover_form_button_text(form):
 
 
 class ExportTeamDialog(TranslatedDialog):
-    """导出队伍: 名称/作者/版本 + 三张角色卡(卡片顺序就是号位) + 场景 + 说明。
+    """导出队伍: 名称/作者/版本 + 三张角色卡(卡片顺序就是号位) + 场景 + 定位 + 说明。
 
     prefill: {"name", "author", "version", "details"}; details 可以不全(上次导出的、本地 team.json 里的、
     旧说明里认出来的), 没认出来的项空着让作者选。
@@ -914,6 +915,21 @@ class ExportTeamDialog(TranslatedDialog):
         self.body.addLayout(scenes_row)
 
         self.body.addSpacing(6)
+        self.body.addWidget(Label(tr("Rotation type"), "secondary", self.panel))
+        styles_row = QHBoxLayout()
+        styles_row.setSpacing(6)
+        self.style_buttons = {}
+        for style in STYLES:
+            button = Button(tr(STYLE_TEXT[style]), size="small")
+            button.setCheckable(True)
+            button.setChecked(style == details.get("style"))
+            button.toggled.connect(lambda checked, value=style: self._on_style(value, checked))
+            self.style_buttons[style] = button
+            styles_row.addWidget(button)
+        styles_row.addStretch(1)
+        self.body.addLayout(styles_row)
+
+        self.body.addSpacing(6)
         notes_header = QHBoxLayout()
         notes_header.addWidget(Label(tr("Notes"), "secondary", self.panel))
         notes_header.addWidget(Label(tr("The first line shows in the workshop list"), "caption", self.panel))
@@ -931,7 +947,7 @@ class ExportTeamDialog(TranslatedDialog):
         self.ok_button.setText(tr("Export"))
         self.cancel_button.setText(tr("Cancel"))
 
-    # ---- 号位 / 场景 ----
+    # ---- 号位 / 场景 / 定位 ----
 
     def _move_card(self, card, slot):
         """一张卡选了别的号位: 和那个号位上的卡对调。"""
@@ -961,11 +977,22 @@ class ExportTeamDialog(TranslatedDialog):
                 button.setChecked(False)
                 button.blockSignals(False)
 
+    def _on_style(self, style, checked):
+        """定位只能选一个。"""
+        if not checked:
+            return
+        for key, button in self.style_buttons.items():
+            if key != style and button.isChecked():
+                button.blockSignals(True)
+                button.setChecked(False)
+                button.blockSignals(False)
+
     # ---- 校验 / 结果 ----
 
     def _collect(self):
         return {
             "scenes": [scene for scene in SCENES if self.scene_buttons[scene].isChecked()],
+            "style": next((style for style in STYLES if self.style_buttons[style].isChecked()), None),
             "any_slot": self.any_slot_check.isChecked(),
             "members": [card.values() for card in self.cards],
             "notes": self.notes_edit.toPlainText(),
@@ -974,7 +1001,7 @@ class ExportTeamDialog(TranslatedDialog):
     def _checked_details(self):
         """填全了返回整理好的 details, 没填全提示一句返回 None。"""
         try:
-            return clean_details(self._collect(), self.team)
+            return clean_details(self._collect(), self.team, need_style=True)
         except DetailsError as e:
             names = {card.class_name: card.display_name() for card in self.cards}
             show_info_bar(self.window(), details_error_text(e, names),
@@ -1003,7 +1030,7 @@ class ExportTeamDialog(TranslatedDialog):
         run_dialog(dialog)
 
     def values(self):
-        details = self._details or clean_details(self._collect(), self.team)
+        details = self._details or clean_details(self._collect(), self.team, need_style=True)
         return {
             "name": self.name_edit.text().strip(),
             "description": details_description(details),
@@ -1161,9 +1188,9 @@ class WorkshopDialog(TranslatedDialog):
         self.body.addLayout(filter_layout)
 
         self.table = QTableWidget(self.panel)
-        self.table.setColumnCount(7)
+        self.table.setColumnCount(8)
         self.table.setHorizontalHeaderLabels([
-            self.tr("Team"), self.tr("Scene"), self.tr("Description"), self.tr("Author"),
+            self.tr("Team"), self.tr("Scene"), self.tr("Rotation type"), self.tr("Description"), self.tr("Author"),
             self.tr("Version"), self.tr("Modified"), self.tr("Action"),
         ])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1174,11 +1201,11 @@ class WorkshopDialog(TranslatedDialog):
         self.table.setIconSize(QSize(WORKSHOP_HEAD_SIZE * 3 + 4, WORKSHOP_HEAD_SIZE))
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        for column, mode in enumerate((QHeaderView.Interactive, QHeaderView.Interactive, QHeaderView.Stretch,
-                                       QHeaderView.Interactive, QHeaderView.Interactive, QHeaderView.Interactive,
-                                       QHeaderView.Fixed)):
+        for column, mode in enumerate((QHeaderView.Interactive, QHeaderView.Interactive, QHeaderView.Interactive,
+                                       QHeaderView.Stretch, QHeaderView.Interactive, QHeaderView.Interactive,
+                                       QHeaderView.Interactive, QHeaderView.Fixed)):
             header.setSectionResizeMode(column, mode)
-        for column, width in ((0, 250), (1, 110), (3, 110), (4, 70), (5, 100), (6, 80)):
+        for column, width in ((0, 250), (1, 110), (2, 90), (4, 110), (5, 70), (6, 100), (7, 80)):
             self.table.setColumnWidth(column, width)
         self.table.setStyleSheet("QTableView::item { padding-left: 5px; padding-right: 5px; }")
         self.table.cellDoubleClicked.connect(self._on_row_double_clicked)
@@ -1301,11 +1328,14 @@ class WorkshopDialog(TranslatedDialog):
             lines = [line.strip() for line in raw_desc.splitlines() if line.strip()]
             desc = lines[0] if lines else ""
             scenes = "/".join(self.tr(SCENE_TEXT[scene]) for scene in details["scenes"]) if details else "—"
+            style = code_style(code)
+            style = self.tr(STYLE_TEXT[style]) if style else "—"
             # 悬停: 有配置的是卡片(头像+号位+链数+共效+武器+说明), 旧包照旧是整段原文
             tooltip = details_card_text(details) if details is not None else raw_desc
             values = (
                 display_team,
                 scenes,
+                style,
                 desc,
                 code.get("author", ""),
                 code.get("version", ""),
@@ -1316,7 +1346,7 @@ class WorkshopDialog(TranslatedDialog):
                 item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
                 if column == 0:
                     item.setIcon(self._team_icon(code, self._team_classes(code)))
-                if column in (0, 1, 2):
+                if column in (0, 1, 2, 3):
                     item.setToolTip(tooltip)
                 self.table.setItem(row, column, item)
 
@@ -1329,7 +1359,7 @@ class WorkshopDialog(TranslatedDialog):
             button.setFixedSize(60, 28)
             button.clicked.connect(lambda _checked=False, item=code: self.import_requested.emit(item))
             container_layout.addWidget(button)
-            self.table.setCellWidget(row, 6, container)
+            self.table.setCellWidget(row, 7, container)
 
     def _on_row_double_clicked(self, row, _col):
         if 0 <= row < len(self.filtered_codes):

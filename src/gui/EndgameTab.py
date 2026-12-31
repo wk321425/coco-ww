@@ -56,9 +56,11 @@ from ok.ui.qt.kit.theme import rgba, theme
 from ok.ui.qt.widget.CustomTab import CustomTab
 from ok.util.config import Config
 from src.char.BaseChar import Elements
+from src.char.TeamDetails import STYLE_COCO, STYLE_ZH
 from src.endgame.axis_catalog import (
-    KIND_ADVANCED, KIND_FILL, KIND_GENERIC, KIND_LABELS, KIND_NATIVE, KIND_NORMAL, KIND_WHEELCHAIR, MODE_MATRIX,
-    MODE_TOWER, MODE_WASTES, build_catalog, load_cached_workshop_codes, refresh_workshop_codes, workshop_cache_stamp,
+    KIND_ADVANCED, KIND_FILL, KIND_GENERIC, KIND_LABELS, KIND_NATIVE, KIND_NORMAL, KIND_WASTES_UPPER,
+    KIND_WHEELCHAIR, MODE_MATRIX, MODE_TOWER, MODE_WASTES, build_catalog, load_cached_workshop_codes,
+    refresh_workshop_codes, workshop_cache_stamp,
 )
 from src.endgame.characters import (
     ELEMENT_ZH, ROVER, ROVER_FORM_ZH, ROVER_FORMS, all_characters, matrix_stamina, member_zh, short_names, team_zh,
@@ -435,7 +437,11 @@ PICK_ROW_HEIGHT = 50
 PICK_ROW_HEAD = 26  # 面板里每行的小头像
 PICK_FILTER_HEAD = 28  # 按角色筛那排头像
 PICK_MAX_ROWS = 150  # 筛完还多于这么多行只列前面的(海墟按定位凑的组合上千个)
-PICK_KIND_ORDER = (KIND_WHEELCHAIR, KIND_NORMAL, KIND_ADVANCED, KIND_NATIVE, KIND_GENERIC)
+# 面板里按类型筛的那排: 有定位的按定位(轮椅、进阶、海墟上半和类别的 id 一样), 没有的按类别
+PICK_KIND_ORDER = (
+    KIND_WHEELCHAIR, KIND_NORMAL, KIND_ADVANCED, STYLE_COCO, KIND_WASTES_UPPER, KIND_NATIVE, KIND_GENERIC,
+)
+PICK_KIND_LABELS = {**KIND_LABELS, **STYLE_ZH}
 VALUE_ROLE = Qt.ItemDataRole.UserRole
 DETAIL_ROLE = Qt.ItemDataRole.UserRole + 1
 TAG_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -779,7 +785,7 @@ class AxisPicker(Popover):
         if len(kinds) > 1:
             for kind in PICK_KIND_ORDER:
                 if kinds[kind]:
-                    self.kind_chips[kind] = self._chip(f'{KIND_LABELS.get(kind, kind)} {kinds[kind]}')
+                    self.kind_chips[kind] = self._chip(f'{PICK_KIND_LABELS.get(kind, kind)} {kinds[kind]}')
                     chips.append(self.kind_chips[kind])
         local = sum(1 for choice in self.choices if choice.local)
         if 0 < local < len(self.choices):
@@ -2237,7 +2243,8 @@ class EndgameTab(CustomTab):
         if entry.runs_custom_code:
             byline = ' '.join(part for part in (entry.author, entry.version) if part)
             title = f'{entry.title}  ({byline})' if byline else entry.title
-            newer = ('这个包有更新的版本, 自动排不挑它',) if candidate.superseded else ()
+            why = '只给海墟上半手选, 自动排不挑它' if entry.kind == KIND_WASTES_UPPER else '这个包有更新的版本, 自动排不挑它'
+            newer = (why,) if candidate.superseded else ()
             detail = '  ·  '.join((f'{team}  {chains}',) + candidate.warnings + newer)
             tag = f'{entry.kind_label} · {code_status_label(entry)}'
         else:
@@ -2250,7 +2257,8 @@ class EndgameTab(CustomTab):
         words += list(entry.members)
         return PickChoice(value=axis_id(entry), title=title, detail=detail, tag=tag, tip=self._choice_tip(candidate),
                           order=candidate.order, rover_form=form, team=(entry.team_key, form),
-                          units=frozenset(member_unit(name, form) for name in entry.members), kind=entry.kind,
+                          units=frozenset(member_unit(name, form) for name in entry.members),
+                          kind=entry.style or entry.kind,
                           local=code_status(entry) in (CODE_LIVE, CODE_VARIANT), search=' '.join(words).casefold())
 
     def _choice_tip(self, candidate):

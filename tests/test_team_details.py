@@ -17,7 +17,7 @@ from ok.util.config import Config  # noqa: E402
 from src.char import CustomCharLoader as loader  # noqa: E402
 from src.char.BaseChar import Elements  # noqa: E402
 from src.char.TeamDetails import (  # noqa: E402
-    DetailsError, bump_version, card_html, clean_details, compose_description, guess_rover_form,
+    STYLE_TEXT, DetailsError, bump_version, card_html, clean_details, compose_description, guess_rover_form,
     load_export_drafts, parse_legacy_description, read_details, save_export_draft,
 )
 from src.endgame import axis_catalog  # noqa: E402
@@ -34,6 +34,7 @@ def zh(message):
 def raw_details(**changes):
     raw = {
         'scenes': ['tower', 'matrix'],
+        'style': 'wheelchair',
         'any_slot': False,
         'members': [
             {'char': 'Danjin', 'chain': 6, 'weapon': 'other', 'weapon_name': '血誓盟约', 'refine': 5, 'er': 125},
@@ -62,6 +63,17 @@ class CleanDetailsTest(unittest.TestCase):
     def test_general_scene_stands_alone(self):
         details = clean_details(raw_details(scenes=['matrix', 'general']), TEAM)
         self.assertEqual(details['scenes'], ['general'])
+
+    def test_style_is_optional_when_reading_but_needed_to_export(self):
+        # 旧包没有定位, 以后多出来的新定位旧版不认识: 都照样读得出来, 只是没有定位
+        for value in (None, 'something new'):
+            with self.subTest(value):
+                raw = raw_details(style=value)
+                self.assertIsNone(read_details({'details': raw}, TEAM)['style'])
+                with self.assertRaises(DetailsError) as caught:
+                    clean_details(raw, TEAM, need_style=True)
+                self.assertEqual(caught.exception.field, 'style')
+        self.assertEqual(clean_details(raw_details(), TEAM, need_style=True)['style'], 'wheelchair')
 
     def test_rejects_missing_pieces(self):
         cases = {
@@ -100,6 +112,7 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(text.splitlines(), [
             '丹瑾暗主守岸人 4R 轮椅轴',
             '场景：矩阵/深塔',
+            '定位：轮椅',
             '样本：60丹瑾 61暗主 00守岸人',
             '位置：1号位丹瑾 2号位暗主 3号位守岸人',
             '共效：丹瑾125 守岸人200',
@@ -107,6 +120,24 @@ class ComposeTest(unittest.TestCase):
             '实测：矩阵 6 万分',
             '提醒：守岸人共效要够',
         ])
+
+    def test_style_shows_in_text_and_card(self):
+        for style, word in (('coco', '椰果'), ('advanced', '进阶'), ('wheelchair', '轮椅'), ('wastes_upper', '海墟上半')):
+            with self.subTest(style):
+                details = clean_details(raw_details(style=style), TEAM)
+                text = compose_description(details, zh)
+                self.assertIn(f'定位：{word}', text.splitlines())
+                self.assertIn(f'定位：{word}', card_html(details, zh))
+                self.assertEqual(parse_legacy_description(text, TEAM)['style'], style)
+        without = clean_details(raw_details(style=None), TEAM)
+        self.assertNotIn('定位', compose_description(without, zh))
+        self.assertNotIn('定位', card_html(without, zh))
+
+    def test_every_language_has_the_style_words(self):
+        for locale, table in TEAM_DETAILS_TRANSLATIONS.items():
+            for key in ('Rotation type', 'Rotation type: {value}', 'Pick a rotation type', *STYLE_TEXT.values()):
+                with self.subTest(locale=locale, key=key):
+                    self.assertIn(key, table)
 
     def test_any_order_and_no_er(self):
         raw = raw_details(any_slot=True)
@@ -374,6 +405,27 @@ class ExportDialogTest(unittest.TestCase):
         dialog.scene_buttons['wastes'].setChecked(True)
         self.assertFalse(dialog.scene_buttons['general'].isChecked())
         self.assertEqual(dialog._checked_details()['scenes'], ['wastes'])
+
+    def test_style_is_single_choice_and_required(self):
+        dialog = self.dialog(raw_details(style=None))
+        self.assertIsNone(dialog._checked_details())
+        dialog.style_buttons['coco'].setChecked(True)
+        dialog.style_buttons['wastes_upper'].setChecked(True)
+        self.assertFalse(dialog.style_buttons['coco'].isChecked())
+        self.assertEqual(dialog._checked_details()['style'], 'wastes_upper')
+
+    def test_workshop_table_shows_the_style(self):
+        from src.gui.CharacterCodeTab import WorkshopDialog
+        base = {'members': TEAM, 'team': ', '.join(TEAM), 'description': 'x', 'author': 'a', 'version': '1.0.0'}
+        dialog = WorkshopDialog([{**base, 'details': raw_details()}, {**base, 'details': raw_details(style=None)}, base,
+                                 {**base, 'style': 'coco'},  # 工坊标的: 旧包没有 details 也有
+                                 {**base, 'style': 'coco', 'details': raw_details()}],  # 作者填的优先
+                                parent=self.window)
+        headers = [dialog.table.horizontalHeaderItem(column).text() for column in range(dialog.table.columnCount())]
+        column = headers.index(dialog.tr('Rotation type'))
+        self.assertEqual([dialog.table.item(row, column).text() for row in range(5)],
+                         [dialog.tr('Easy'), '—', '—', dialog.tr('Hardcore'), dialog.tr('Easy')])
+        self.assertIsNotNone(dialog.table.cellWidget(0, len(headers) - 1))
 
     def test_four_star_has_no_signature(self):
         dialog = self.dialog(raw_details())

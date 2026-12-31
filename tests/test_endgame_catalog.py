@@ -13,10 +13,12 @@ from src.char.BaseChar import CharType, Elements  # noqa: E402
 from src.char.CustomCharLoader import get_english_char_name  # noqa: E402
 from src.endgame import axis_catalog as catalog  # noqa: E402
 from src.endgame.axis_catalog import (  # noqa: E402
-    KIND_ADVANCED, KIND_FARM, KIND_NORMAL, KIND_WHEELCHAIR, MODE_MATRIX, MODE_TOWER, SOURCE_LOCAL, SOURCE_WORKSHOP,
+    KIND_ADVANCED, KIND_FARM, KIND_NORMAL, KIND_WASTES_UPPER, KIND_WHEELCHAIR, MODE_MATRIX, MODE_TOWER, SOURCE_LOCAL,
+    SOURCE_WORKSHOP,
     AxisEntry, merge_local_into_workshop, parse_chain_requirements, parse_kind, parse_modes, parse_opener,
     parse_char_modes, parse_positions, parse_rover_form, workshop_entries,
 )
+from src.endgame.planner import axis_id  # noqa: E402
 from src.endgame.characters import (  # noqa: E402
     DUAL_MODES, MODE_RULES, ROVER, ROVER_FORMS, all_characters, class_from_display, match_member, mode_by_team,
     team_modes,
@@ -179,6 +181,27 @@ class WorkshopEntriesTest(unittest.TestCase):
         self.assertEqual(entry.note, '备注')
         [skipped] = workshop_entries([raw], overrides={'x.zip': {'skip': True}})
         self.assertEqual(skipped.kind, KIND_FARM)
+
+    def test_workshop_style_decides_the_kind(self):
+        team = ('Hsin', 'Lily', 'Suoming')
+        cases = (('coco', '心锁莉轮椅轴', KIND_ADVANCED, '椰果'), ('wheelchair', '心锁莉椰果轴', KIND_WHEELCHAIR, '轮椅'),
+                 ('advanced', '心锁莉轴', KIND_NORMAL, '进阶'), ('advanced', '心锁莉轮椅轴', KIND_NORMAL, '进阶'),
+                 ('advanced', '心锁莉进阶轴', KIND_ADVANCED, '进阶'), ('wastes_upper', '心锁莉轴', KIND_WASTES_UPPER, '海墟上半'),
+                 (None, '心锁莉轮椅轴', KIND_WHEELCHAIR, '轮椅'), ('没见过', '心锁莉轴', KIND_NORMAL, '普通'))
+        for style, description, kind, label in cases:
+            with self.subTest(style=style, description=description):
+                raw = code(team, description=description)
+                [plain] = workshop_entries([raw], overrides={})
+                [entry] = workshop_entries([{**raw, 'style': style}], overrides={})
+                self.assertEqual((entry.kind, entry.kind_label), (kind, label))
+                self.assertEqual(axis_id(entry), axis_id(plain))  # 标定位以前手选过的照样对得上
+
+    def test_style_beats_overrides_but_farm_stays(self):
+        raw = {**code(('Hsin', 'Lily', 'Suoming'), description='心锁莉轴', filename='x.zip'), 'style': 'coco'}
+        [entry] = workshop_entries([raw], overrides={'x.zip': {'kind': 'wheelchair'}})
+        self.assertEqual(entry.kind, KIND_ADVANCED)
+        [farm] = workshop_entries([raw], overrides={'x.zip': {'skip': True}})
+        self.assertEqual(farm.kind, KIND_FARM)
 
     def test_shipped_overrides_parse(self):
         overrides = catalog.load_overrides()

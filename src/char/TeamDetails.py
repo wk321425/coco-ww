@@ -1,10 +1,11 @@
-"""分享队伍代码时作者填的配置: 场景、号位、样本(链数/武器/精炼)、共效、说明。
+"""分享队伍代码时作者填的配置: 场景、定位、号位、样本(链数/武器/精炼)、共效、说明。
 
 存在 team.json 的 "details" 里, 角色按号位排(第一个是 1 号位):
 
     "details": {
       "version": 1,
       "scenes": ["matrix", "tower"],
+      "style": "wheelchair",
       "any_slot": false,
       "members": [
         {"char": "Danjin", "chain": 0, "weapon": "other", "weapon_name": "…", "refine": 5, "er": 125},
@@ -38,6 +39,15 @@ SCENE_TEXT = {
     SCENE_FARM: "4C farming", SCENE_GENERAL: "General",
 }
 SCENE_ZH = {SCENE_MATRIX: "矩阵", SCENE_TOWER: "深塔", SCENE_WASTES: "海墟", SCENE_FARM: "刷4C", SCENE_GENERAL: "通用"}
+
+# 定位: 四选一。加这一项之前导出的包没有, 读出来是 None
+STYLE_COCO, STYLE_ADVANCED, STYLE_WHEELCHAIR, STYLE_WASTES_UPPER = "coco", "advanced", "wheelchair", "wastes_upper"
+STYLES = (STYLE_COCO, STYLE_ADVANCED, STYLE_WHEELCHAIR, STYLE_WASTES_UPPER)
+STYLE_TEXT = {
+    STYLE_COCO: "Hardcore", STYLE_ADVANCED: "Advanced", STYLE_WHEELCHAIR: "Easy",
+    STYLE_WASTES_UPPER: "Wastes 1st half",
+}
+STYLE_ZH = {STYLE_COCO: "椰果", STYLE_ADVANCED: "进阶", STYLE_WHEELCHAIR: "轮椅", STYLE_WASTES_UPPER: "海墟上半"}
 
 ROVER_FORMS = ("spectro", "aero", "havoc", "electro")
 ROVER_FORM_TEXT = {
@@ -108,8 +118,9 @@ def _int(value, low, high, message, field, member):
     return number
 
 
-def clean_details(raw, team):
-    """校验并整理 details; 不全或不对就抛 DetailsError。team 是三个类名(任意顺序)。"""
+def clean_details(raw, team, need_style=False):
+    """校验并整理 details; 不全或不对就抛 DetailsError。team 是三个类名(任意顺序)。
+    定位没有或不认识时是 None(旧包没有这一项); need_style: 导出窗口用, 没选定位也算不全。"""
     if not isinstance(raw, dict):
         raise DetailsError("Team details are missing")
     team = {str(name) for name in team}
@@ -121,6 +132,10 @@ def clean_details(raw, team):
         scenes = [SCENE_GENERAL]
     if not scenes:
         raise DetailsError("Pick at least one scene", "scenes")
+    style = raw.get("style")
+    style = style if style in STYLES else None
+    if style is None and need_style:
+        raise DetailsError("Pick a rotation type", "style")
 
     members = raw.get("members")
     if not isinstance(members, (list, tuple)) or len(members) != 3:
@@ -169,10 +184,20 @@ def clean_details(raw, team):
     return {
         "version": DETAILS_VERSION,
         "scenes": scenes,
+        "style": style,
         "any_slot": bool(raw.get("any_slot")),
         "members": cleaned,
         "notes": notes,
     }
+
+
+def code_style(code):
+    """工坊索引里一份代码的定位: 作者填的 → 工坊标的(索引条目上的 style); 都没有 None。"""
+    details = code.get(DETAILS_KEY)
+    for source in (details, code):
+        if isinstance(source, dict) and source.get("style") in STYLES:
+            return source["style"]
+    return None
 
 
 def read_details(manifest, team=None):
@@ -188,7 +213,7 @@ def read_details(manifest, team=None):
             return None
         team = [member.get("char") for member in members if isinstance(member, dict)]
     try:
-        return clean_details(raw, team)
+        return clean_details({**raw, "style": code_style(manifest)}, team)
     except DetailsError as e:
         logger.debug(f"ignore bad team details: {e}")
         return None
@@ -233,11 +258,12 @@ def er_text(member, tr=_identity):
 
 
 def detail_lines(details, tr=_identity, name=zh_member_name):
-    """场景/样本/位置/共效/武器 这几行(不含说明)。"""
+    """场景/定位/样本/位置/共效/武器 这几行(不含说明)。没填定位的不写那一行。"""
     members = details["members"]
     names = [name(member) for member in members]
     lines = [
         tr("Scene: {value}").format(value="/".join(tr(SCENE_TEXT[scene]) for scene in details["scenes"])),
+        *([tr("Rotation type: {value}").format(value=tr(STYLE_TEXT[details["style"]]))] if details.get("style") else []),
         tr("Sample: {value}").format(value=" ".join(
             tr("C{chain}R{refine} {name}").format(
                 chain=member["chain"],
@@ -304,7 +330,9 @@ def card_html(details, tr=_identity, name=zh_member_name, head_uri=None, muted="
     parts = [
         f"<p style='margin:0;'><b>{esc(summary_line(details))}</b></p>",
         f"<p style='margin:4px 0 0 0;color:{muted};'>{esc(tr('Scene: {value}').format(value=scenes))}"
-        + (f" · {esc(tr('Any order'))}" if details["any_slot"] else "") + "</p>",
+        + (f" · {esc(tr('Any order'))}" if details["any_slot"] else "")
+        + (f" · {esc(tr('Rotation type: {value}').format(value=tr(STYLE_TEXT[details['style']])))}"
+           if details.get("style") else "") + "</p>",
         f"<table cellspacing='0' style='margin-top:6px;'><tr>{''.join(cells)}</tr></table>",
     ]
     if rest:
@@ -366,7 +394,7 @@ _ANY_SLOT_WORDS = ("不限", "随意", "任意", "都可以", "无所谓")
 
 def parse_legacy_description(description, team):
     """旧格式说明 -> 能认出来的部分(预填和批量补用, 不保证全):
-    {"scenes", "members", "any_slot", "slot_known", "notes", "remarks", "slot_line"}。
+    {"scenes", "style", "members", "any_slot", "slot_known", "notes", "remarks", "slot_line"}。
 
     members 按认出来的号位排, 认不出号位时按 team 的顺序; 每人只放认出来的字段。
     remarks 是样本/共效行里括号里的话(「轻云套」「仅供参考」), 不往 details 里放, 交给人决定。
@@ -379,6 +407,7 @@ def parse_legacy_description(description, team):
     notes, scenes, remarks = [], [], []
     chains, refines, ers, weapons = {}, {}, {}, {}
     slot_line = ""
+    style = None
     sample_seen = False
 
     def read_sample(value):
@@ -407,6 +436,8 @@ def parse_legacy_description(description, team):
             remarks.extend(part.strip() for part in _PAREN_RE.findall(value) if part.strip())
         if key in ("场景", "定位"):
             scenes = scenes or legacy_scenes(value)
+            if key == "定位":
+                style = style or next((item for item, word in STYLE_ZH.items() if word == value.strip()), None)
         elif key == "位置":
             slot_line = value
         elif key == "样本":
@@ -463,6 +494,7 @@ def parse_legacy_description(description, team):
         notes.append("备注：" + "；".join(remarks))
     return {
         "scenes": scenes,
+        "style": style,
         "members": members,
         "any_slot": any_slot,
         "slot_known": slot_known,

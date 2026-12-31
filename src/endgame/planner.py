@@ -56,9 +56,9 @@ from functools import lru_cache
 from src.char.BaseChar import CharType, Elements
 from src.char.CustomCharLoader import normalize_team
 from src.endgame.axis_catalog import (
-    KIND_ADVANCED, KIND_FARM, KIND_FILL, KIND_GENERIC, KIND_NATIVE, KIND_NORMAL, KIND_OWN, KIND_WHEELCHAIR, MODE_LABELS,
-    MODE_MATRIX, MODE_TOWER, MODE_WASTES, SOURCE_GENERIC, SOURCE_WORKSHOP, AxisEntry, default_order,
-    is_standard_lineup, name_key, version_key,
+    KIND_ADVANCED, KIND_FARM, KIND_FILL, KIND_GENERIC, KIND_NATIVE, KIND_NORMAL, KIND_OWN, KIND_WASTES_UPPER,
+    KIND_WHEELCHAIR, MODE_LABELS, MODE_MATRIX, MODE_TOWER, MODE_WASTES, SOURCE_GENERIC, SOURCE_WORKSHOP, AxisEntry,
+    default_order, is_standard_lineup, name_key, version_key,
 )
 from src.endgame import wastes_tokens
 from src.endgame.characters import (
@@ -294,6 +294,9 @@ def evaluate(entry, roster, mode, options=None):
     if entry.kind == KIND_ADVANCED and not options.allow_advanced:
         candidate.excluded = '进阶/椰果轴, 没开「允许进阶轴」'
         return candidate
+    if entry.kind == KIND_WASTES_UPPER and mode != MODE_WASTES:
+        candidate.excluded = '海墟上半专用的轴'
+        return candidate
     if entry.kind in (KIND_GENERIC, KIND_FILL) and not options.allow_generic:
         candidate.excluded = '没开「按定位凑队」'
         return candidate
@@ -491,7 +494,8 @@ def axis_id(entry):
         return _legacy_axis_id(entry)
     form = entry.rover_form.name if entry.rover_form is not None else ''
     name = name_key(entry.name) or str(entry.local_folder or '')
-    return '|'.join(('code', entry.team_key, name, name_key(entry.author), entry.kind, name_key(entry.title), form))
+    return '|'.join(('code', entry.team_key, name, name_key(entry.author), entry.text_kind or entry.kind,
+                     name_key(entry.title), form))
 
 
 def _legacy_axis_id(entry):
@@ -499,7 +503,7 @@ def _legacy_axis_id(entry):
     source = 'code' if entry.runs_custom_code else entry.source
     form = entry.rover_form.name if entry.rover_form is not None else ''
     name = name_key(entry.name) or str(entry.local_folder or '')
-    return '|'.join((source, entry.team_key, name, name_key(entry.author), entry.kind, form))
+    return '|'.join((source, entry.team_key, name, name_key(entry.author), entry.text_kind or entry.kind, form))
 
 
 def _find_axis(candidates, wanted):
@@ -557,7 +561,8 @@ def _prepare(entries, roster, mode, options=None):
                                                for entry in generic_entries(roster)) if candidate.usable]
     _mark_standard(usable)
     pickable = _newest_versions(usable, by_title=True)
-    usable = _newest_versions(usable)
+    # 海墟上半专用的只给上半手选, 自动排(下半)不挑
+    usable = [candidate for candidate in _newest_versions(usable) if candidate.entry.kind != KIND_WASTES_UPPER]
     latest = {id(candidate) for candidate in usable}
     for candidate in pickable:
         candidate.superseded = id(candidate) not in latest
