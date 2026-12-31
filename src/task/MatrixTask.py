@@ -79,9 +79,9 @@ from src.endgame.matrix_aid import AID_MEMBERS, aid_groups, fatigue_spent, full_
 from src.endgame.matrix_run import (
     BOOSTS_TITLE_RE, FULL_LEVEL, LOW_CHOICES, LOW_TEMPLATE, MATRIX_TITLE_RE, OVERWRITE_RE, PAGE_BOOSTS, PAGE_BUFF,
     PAGE_DIALOG, PAGE_HUB, PAGE_LIST, PAGE_MAIN, PAGE_MATRIX, PAGE_OVERWRITE, PAGE_PERIODIC, PAGE_RESULT, PAGE_TEAM,
-    PAGE_UNKNOWN, PAGE_WORLD, PORTRAIT_Y, RECHALLENGE_RE, RETRY_CARD, RETRY_COCO, RETRY_FLOOR, RETRY_LUCK, RETRY_SAME,
-    RETRY_SWAP, Attempt,
-    MatrixResult, Page, any_team_left, check_team_score, coco_of, coco_step,
+    PAGE_UNKNOWN, PAGE_WORLD, PORTRAIT_Y, RECHALLENGE_RE, RETRY_CARD, RETRY_COCO, RETRY_FLOOR, RETRY_LUCK,
+    RETRY_MIDDLE, RETRY_SAME, RETRY_SWAP, Attempt,
+    MatrixResult, Page, any_team_left, check_team_score, coco_of, coco_step, middle_of,
     choose_team, fill_result, find_team_row, handpicked, is_low, next_try, parse_current_score, parse_members, parse_overwrite,
     parse_page, parse_result, parse_sub, parse_team_info, parse_total_score, portrait_x, refund, resist_zh,
     retry_gain, settle_unseen, skipped_low, spend, template_members, total_settled, worth_trying,
@@ -228,8 +228,8 @@ SWITCH_REFUSED_WITHIN = 0.5  # 按了号码键这么久以内看到队伍 HUD �
 
 
 def axis_word(entry):
-    """日志里说用的哪种轴: 椰果轴 / 轮椅轴 / 普通轴 …"""
-    return '椰果轴' if entry.kind == KIND_ADVANCED else f'{entry.kind_label}轴'
+    """日志里说用的哪种轴: 椰果轴 / 进阶轴 / 轮椅轴 / 普通轴 …(没标定位的进阶、椰果分不出, 都叫椰果轴)"""
+    return '椰果轴' if entry.kind == KIND_ADVANCED and not entry.style else f'{entry.kind_label}轴'
 
 
 def _points(value):
@@ -258,8 +258,9 @@ class SlotRun:
         self.jobs, self.attempts = [], []
         self.ranking = []  # 第一次开打前按伤害构成排的增幅回路 [(卡名, 倍数)](只有全自动分析自己挑的卡才有)
         self.card = ''  # 第一次带的卡
-        self.floor = None  # 还在用椰果轴凹: 凹不出来保底用的轮椅(普通)轴 planner.Candidate
-        self.floor_expected = None  # 保底的轴从这开打的估分: 椰果轴打到它就算凹出来了
+        self.floor = None  # 还在用椰果(进阶)轴凹: 凹不出来保底用的轮椅(普通)轴 planner.Candidate
+        self.middle = None  # 椰果轴凹满了先换的进阶轴 planner.Candidate; 没有、已经打过了 None
+        self.floor_expected = None  # 保底的轴从这开打的估分: 椰果、进阶轴打到它就算凹出来了
         self.floor_word = '轮椅轴'  # 保底的是哪种轴(日志里说)
         self.coco = False  # 这个位置用椰果轴凹过
         self.coco_from = 0  # 从第几次开始是现在这队在凹(换上来的队也先凹, 前面几次是别的队打的)
@@ -274,8 +275,10 @@ class SlotRun:
         self.attempts.append(attempt)
 
     def start_coco(self, job, floor_expected, card):
-        """刚打完的这次(已经 add 了)是 job 的椰果轴第一次凹: 记下保底的轴、它带同一张卡 card 从这开打的估分。"""
+        """刚打完的这次(已经 add 了)是 job 的椰果(进阶)轴第一次凹: 记下后面换的进阶轴、保底的轴、它带同一张卡 card
+        从这开打的估分。"""
         self.floor, self.coco, self.floor_word = job.floor, True, axis_word(job.floor.entry)
+        self.middle = job.middle
         self.floor_expected, self.card = floor_expected, card
         self.coco_from = len(self.attempts) - 1
 
@@ -283,6 +286,21 @@ class SlotRun:
     def coco_attempts(self):
         """现在这队从开始凹到现在打的几次。"""
         return self.attempts[self.coco_from:]
+
+    def tried_scores(self):
+        """现在这队用椰果、进阶轴各打了几次多少分, 日志里说: '椰果轴凹了 2 次(7000、8000), 进阶轴打了 1 次(9000)'。"""
+        said = []
+        for middle, verb in ((False, '凹'), (True, '打')):
+            tried = [(job, attempt) for job, attempt in zip(self.jobs[self.coco_from:], self.coco_attempts)
+                     if job.entry.is_middle == middle]
+            if not tried:
+                continue
+            scores = '、'.join(f'{attempt.score:.0f}' for _job, attempt in tried)
+            restarts = sum(attempt.restarts for _job, attempt in tried)
+            if restarts:
+                scores += f'; 局里重开 {restarts} 次'
+            said.append(f'{axis_word(tried[0][0].entry)}{verb}了 {len(tried) + restarts} 次({scores})')
+        return ', '.join(said)
 
 
 class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
@@ -358,8 +376,8 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.CONFIG_LUCK: '全自动分析打奇点扩张: 打得不差的队按它一局的分上下浮动多少, 估同一队再打一局比现在的记录'
                               '多拿多少分, 够这个数就再打(覆盖框留高的, 不多扣疲劳, 一局三四分钟); 0 = 打得不差就不再打',
             self.CONFIG_TARGET: '奇点扩张总积分到这个数就停(拿满档位就够时用): 强的队先上, 不重打; 0 = 不停',
-            self.CONFIG_COCO: '全自动分析打奇点扩张: 有椰果(进阶)轴的队先用它打, 没到轮椅轴的估分就再凹, 凹满这么多次(局里倒人'
-                              '重开也算一次)还不行用轮椅轴打一次保底, 覆盖框留高的; 0 = 不凹',
+            self.CONFIG_COCO: '全自动分析打奇点扩张: 有椰果轴的队先用它凹, 最多凹这么多次(局里倒人重开也算一次); 没到轮椅轴的估分'
+                              '就换进阶轴打一次(有的话), 还没到用轮椅轴打一次保底, 覆盖框留高的; 0 = 不凹',
         })
         self.add_first_run_alert('自动矩阵会真的一队队开打, 每上一次队每人扣 1 点疲劳(这期内不会恢复)。'
                                  '第一次建议先勾「只编队不开打」, 看编得对不对。')
@@ -595,7 +613,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             if self.config.get(self.CONFIG_REHEARSAL):
                 self.record(job, '编好了', '只编队不开打, 停在这一队的编队页')
                 return
-            self.coco_restarts = self.coco_limit() - 1 if job.floor is not None else None
+            self.coco_restarts = self.coco_limit() - 1 if job.floor is not None and not job.entry.is_middle else None
             result = self.fight_team(job)
             if result is None:
                 return  # 失败已经记了: 不知道打没打成, 停下来让人看
@@ -2375,7 +2393,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             return 0
 
     def coco_limit(self):
-        """有椰果(进阶)轴的队先用它凹几次(算上第一次, 局里倒人重开也算一次); 0 = 不凹。要能重打才凹(凹不出来要留一局保底),
+        """有椰果轴的队先用它凹几次(算上第一次, 局里倒人重开也算一次); 0 = 不凹(进阶轴也不先打)。要能重打才凹(凹不出来要留一局保底),
         「到多少分停」时不重打, 也不凹。"""
         if self.retry_limit() <= 0 or self.target_score():
             return 0
@@ -2385,17 +2403,20 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             return 0
 
     def coco_job(self, job, label):
-        """挑到的队有椰果(进阶)轴(matrix_run.coco_of): 先用它凹分, 挑到的轮椅(普通)轴留着保底(job.floor)。
-        手选的、内置代码的队不换。"""
+        """挑到的队有椰果轴(matrix_run.coco_of): 先用它凹分, 没到再换进阶轴(job.middle, 有的话), 挑到的轮椅(普通)轴留着
+        保底(job.floor)。没有椰果轴、有进阶轴的: 从进阶轴开始, 打一次。手选的、内置代码的队不换。"""
         limit = self.coco_limit()
         if limit <= 0 or job.manual or job.native or job.floor is not None:
             return job
-        coco = coco_of(self.pools, job.candidate)
-        if coco is None:
+        coco, middle, word = coco_of(self.pools, job.candidate), middle_of(self.pools, job.candidate), axis_word(job.entry)
+        if coco is None and middle is None:
             return job
-        word = axis_word(job.entry)
-        self.log_info(f'{label}: 有椰果轴, 先用它凹(最多 {limit} 次), 没到{word}的估分再用{word}打一次保底')
-        return replace(job, candidate=coco, floor=job.candidate)
+        if coco is None:
+            self.log_info(f'{label}: 有进阶轴, 先用它打一次, 没到{word}的估分再用{word}打一次保底')
+            return replace(job, candidate=middle, floor=job.candidate)
+        then = '换进阶轴打一次, 还没到' if middle is not None else ''
+        self.log_info(f'{label}: 有椰果轴, 先用它凹(最多 {limit} 次), 没到{word}的估分{then}再用{word}打一次保底')
+        return replace(job, candidate=coco, middle=middle, floor=job.candidate)
 
     def expected_points(self, job, start, card=None):
         """出分模型估这队从 start 开打能得多少分(带 card 这张增幅回路; 没给按 job.card, 再没有按这队最好的那张);
@@ -2470,7 +2491,8 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 self.retrying = True
                 low = self.points_range(prepared, slot.start, self.buff_title)[1]  # 开打前估: 打完这局就进记录了
                 tries = sum(1 + attempt.restarts for attempt in slot.coco_attempts) if step == RETRY_COCO else 0
-                self.coco_restarts = self.coco_limit() - tries - 1 if swap_coco or step == RETRY_COCO else None
+                hard = (swap_coco and not prepared.entry.is_middle) or step == RETRY_COCO
+                self.coco_restarts = self.coco_limit() - tries - 1 if hard else None
                 outcome = self.fight_team(prepared)
                 self.retrying = False
                 if outcome is None:
@@ -2499,7 +2521,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
 
     def floor_points(self, job, start):
         """先用椰果轴凹的队 job: 保底的轴从 start 开打、带刚才那张卡估多少分。"""
-        return self.expected_points(replace(job, candidate=job.floor, floor=None), start, self.buff_title)
+        return self.expected_points(replace(job, candidate=job.floor, floor=None, middle=None), start, self.buff_title)
 
     def swap_coco(self, job, expected, slot, extra):
         """换上来的队有椰果轴也先用它凹(12-30 绯洛穗换上来直接打了轮椅轴, 用户要先凹): 这个位置还留得出一局凹、一局
@@ -2512,38 +2534,42 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         return coco, self.expected_points(coco, slot.start), True
 
     def coco_retry(self, slot, extra):
-        """这个位置还在用椰果轴凹(slot.floor 是保底的轮椅轴): 再凹 RETRY_COCO / 换轮椅轴保底 RETRY_FLOOR(规矩见
-        matrix_run.coco_step); 凹出来了、打满了不再凹, 返回 None。"""
+        """这个位置还在用椰果(进阶)轴凹(slot.floor 是保底的轮椅轴): 再凹 RETRY_COCO / 换进阶轴 RETRY_MIDDLE /
+        换轮椅轴保底 RETRY_FLOOR(规矩见 matrix_run.coco_step); 凹出来了、打满了不再凹, 返回 None。"""
         if slot.floor is None:
             return None
-        step = coco_step(slot.coco_attempts, slot.floor_expected, self.coco_limit(), extra - slot.coco_from)
+        limit = 0 if slot.jobs[-1].entry.is_middle else self.coco_limit()  # 打到进阶轴了: 不回头再凹椰果轴
+        step = coco_step(slot.coco_attempts, slot.floor_expected, limit, extra - slot.coco_from, slot.middle is not None)
         if step is None:
-            slot.floor = None
-            best = max(attempt.score for attempt in slot.coco_attempts)
+            slot.floor = slot.middle = None
+            index = max(range(slot.coco_from, len(slot.attempts)), key=lambda i: slot.attempts[i].score)
+            best, word = slot.attempts[index].score, axis_word(slot.jobs[index].entry)
             if slot.floor_expected is not None and best >= slot.floor_expected:
-                self.log_info(f'{slot.label}: 椰果轴打出 {best:.0f}, 到了{slot.floor_word}估的 {slot.floor_expected:.0f}, '
+                self.log_info(f'{slot.label}: {word}打出 {best:.0f}, 到了{slot.floor_word}估的 {slot.floor_expected:.0f}, '
                               '凹出来了, 不用保底')
         return step
 
     def coco_target(self, step, slot):
-        """RETRY_COCO: 还是上一次的椰果轴; RETRY_FLOOR: 同一队换回轮椅(普通)轴, 带凹的时候那张卡(分才比得上)。
+        """RETRY_COCO: 还是上一次的椰果轴; RETRY_MIDDLE / RETRY_FLOOR: 同一队换进阶轴 / 换回轮椅(普通)轴, 带凹的时候那张卡
+        (分才比得上)。
         -> (MatrixJob, 估分)。"""
         job = slot.jobs[-1]
         if step == RETRY_COCO:
             return job, slot.attempts[-1].expected
-        floor = replace(job, candidate=slot.floor, floor=None, card=slot.card or job.card)
-        slot.floor = None
+        card = slot.card or job.card
+        if step == RETRY_MIDDLE:
+            middle = replace(job, candidate=slot.middle, floor=None, middle=None, card=card)
+            slot.middle = None
+            return middle, self.expected_points(middle, slot.start)
+        floor = replace(job, candidate=slot.floor, floor=None, middle=None, card=card)
+        slot.floor = slot.middle = None
         return floor, slot.floor_expected
 
     def retry_reason(self, slot, step, target, expected, gain=None):
-        if step == RETRY_FLOOR:
-            attempts = slot.coco_attempts
-            scores = '、'.join(f'{attempt.score:.0f}' for attempt in attempts)
-            restarts = sum(attempt.restarts for attempt in attempts)
-            if restarts:
-                scores += f'; 局里重开 {restarts} 次'
-            return (f'{slot.label}: 椰果轴凹了 {len(attempts) + restarts} 次({scores}), 没到{slot.floor_word}估的 '
-                    f'{_points(slot.floor_expected)} → 换{axis_word(target.entry)}打一次保底')
+        if step in (RETRY_MIDDLE, RETRY_FLOOR):
+            return (f'{slot.label}: {slot.tried_scores()}, 没到{slot.floor_word}估的 '
+                    f'{_points(slot.floor_expected)} → 换{axis_word(target.entry)}打一次'
+                    + ('保底' if step == RETRY_FLOOR else ''))
         if step == RETRY_LUCK:
             return (f'{slot.label}: {target.team_label} 打得不差(记录 {slot.best_score:.0f}), '
                     f'估同一队再打一局能多拿 {gain or 0:.0f} 分 → 再打')

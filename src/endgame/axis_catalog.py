@@ -170,6 +170,11 @@ class AxisEntry:
         return description_title(self.description, self.name) or self.team_key
 
     @property
+    def is_middle(self):
+        """定位是进阶: 矩阵全自动凹分时排在椰果和轮椅中间(kind 可能是普通, 也可能是进阶, 见 _with_style)。"""
+        return self.style == 'advanced'
+
+    @property
     def kind_label(self):
         if self.style:
             from src.char.TeamDetails import STYLE_ZH

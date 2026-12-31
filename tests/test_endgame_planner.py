@@ -196,6 +196,13 @@ class BestPerTeamTest(unittest.TestCase):
         pools = planner.candidate_pools(entries, roster, MODE_MATRIX,
                                         PlanOptions(allow_advanced=True, allow_generic=False))
         self.assertEqual([(c.entry.name, c.entry.version) for c in pools.advanced], [('B', '1.0.0'), ('A', '1.1.0')])
+        self.assertEqual(pools.middle, [])
+        # 定位是进阶的另放一堆, 不管类别是普通还是进阶(说明里自己写了进阶的)
+        styled = [axis(HSIN, kind=kind, name=f'M{kind}', style='advanced') for kind in (KIND_NORMAL, KIND_ADVANCED)]
+        mixed = planner.candidate_pools([wheel, new, *styled], roster, MODE_MATRIX,
+                                        PlanOptions(allow_advanced=True, allow_generic=False))
+        self.assertEqual([c.entry.name for c in mixed.advanced], ['A'])
+        self.assertEqual({c.entry.name for c in mixed.middle}, {'Mnormal', 'Madvanced'})
         self.assertEqual(next(c for c in pools.ranked if c.entry.members == HSIN).entry.name, 'W')
         pools = planner.candidate_pools(entries, roster, MODE_MATRIX, PlanOptions(allow_generic=False))
         self.assertEqual(pools.advanced, [])

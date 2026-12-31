@@ -1295,8 +1295,10 @@ class Pools:
     notes: dict = field(default_factory=dict)
     roster: object = None  # 凑数用(剩下的人凑一队)
     options: object = None
-    # 能用的椰果(进阶)轴(每份最新版, 分高的在前; 按配队表打没开「允许进阶轴」就没有): 矩阵全自动分析拿来先凹分、轮椅轴保底
+    # 能用的椰果轴(每份最新版, 分高的在前; 按配队表打没开「允许进阶轴」就没有)、定位是进阶的轴:
+    # 矩阵全自动分析先用椰果轴凹分, 没到再用进阶轴, 最后轮椅轴保底(matrix_run.coco_step)
     advanced: list = field(default_factory=list)
+    middle: list = field(default_factory=list)
 
 
 def candidate_pools(entries, roster, mode, options=None):
@@ -1304,11 +1306,12 @@ def candidate_pools(entries, roster, mode, options=None):
     options = options or PlanOptions()
     ranked, _excluded, choices, natives = _prepare(entries, roster, mode, options)
     manual, notes = _manual_choices(options, choices, roster, mode)
-    advanced = sorted((candidate for candidate in choices
-                       if candidate.entry.kind == KIND_ADVANCED and not candidate.superseded),
-                      key=_rank_key, reverse=True)
+    latest = sorted((candidate for candidate in choices if not candidate.superseded), key=_rank_key, reverse=True)
+    middle = [candidate for candidate in latest if candidate.entry.is_middle]
+    advanced = [candidate for candidate in latest
+                if candidate.entry.kind == KIND_ADVANCED and not candidate.entry.is_middle]
     return Pools(ranked=ranked, natives=natives, manual=manual, notes=notes, roster=roster, options=options,
-                 advanced=advanced)
+                 advanced=advanced, middle=middle)
 
 
 def wastes_levels(options=None):
