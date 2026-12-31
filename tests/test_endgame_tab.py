@@ -217,8 +217,9 @@ class EndgameTabTest(unittest.TestCase):
         tab = self.make_tab()
         self.use(tab, *(name for team in teams for name in team))
         tab.catalog = [native(*team) for team in teams]
+        self.enterContext(mock.patch.multiple('src.endgame.planner', generic_entries=lambda _roster: [],
+                                              fill_teams=lambda *_args, **_kwargs: []))  # 只排这三支现成的队
         tab.mode_tabs.set_current(MODE_MATRIX)
-        tab.generic_check.setChecked(False)
 
         def row_of(key):
             return next(row for row in tab.plan.rows if row.key == key)
@@ -247,6 +248,7 @@ class EndgameTabTest(unittest.TestCase):
         self.assertNotIn('(手选)', slot_text())
         self.assertEqual(tab.options['manual_teams'], {slot: team_value(other)})  # 手选的留着
         self.assertTrue(tab.auto_button.isHidden())
+        self.assertTrue(tab.advanced_check.isHidden() and tab.generic_check.isHidden())  # 这两个开关全自动不看
         self.assertTrue(tab.add_team_buttons[MATRIX_SINGULARITY].isHidden())
         self.assertFalse(any(widget.isHidden() for widget in tab.matrix_retry_widgets))
         self.assertEqual(tab.matrix_caption.text(), RUN_CAPTIONS[MODE_MATRIX][STYLE_AUTO])
@@ -259,6 +261,7 @@ class EndgameTabTest(unittest.TestCase):
         tab.mode_tabs.set_current(MODE_TOWER)
         self.assertEqual(tab.style_combo.currentText(), STYLE_PLAN)
         self.assertFalse(tab.auto_button.isHidden())
+        self.assertFalse(tab.advanced_check.isHidden() or tab.generic_check.isHidden())
         self.assertEqual(tab.tower_caption.text(), RUN_CAPTIONS[MODE_TOWER][STYLE_PLAN])
         # 矩阵换回按配队表: 手选的又用上
         tab.mode_tabs.set_current(MODE_MATRIX)

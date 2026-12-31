@@ -1295,7 +1295,7 @@ class Pools:
     notes: dict = field(default_factory=dict)
     roster: object = None  # 凑数用(剩下的人凑一队)
     options: object = None
-    # 能用的椰果(进阶)轴(每份最新版, 分高的在前; 没开「允许进阶轴」就没有): 矩阵全自动分析拿来先凹分、轮椅轴保底
+    # 能用的椰果(进阶)轴(每份最新版, 分高的在前; 按配队表打没开「允许进阶轴」就没有): 矩阵全自动分析拿来先凹分、轮椅轴保底
     advanced: list = field(default_factory=list)
 
 

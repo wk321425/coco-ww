@@ -254,6 +254,17 @@ class SettingsTest(unittest.TestCase):
             with open(path, encoding='utf-8') as file:
                 self.assertEqual(file.read(), '{broken')  # 只读, 坏文件也不改
 
+    def test_auto_style_ignores_the_two_switches(self):
+        """全自动分析不看「允许进阶/椰果轴」「按定位凑」(用户 12-31), 三个本一样; 按配队表照开关。"""
+        off = {'allow_advanced': False, 'allow_generic': False}
+        for mode in (MODE_TOWER, MODE_MATRIX, MODE_WASTES):
+            for style, expected in ((STYLE_AUTO, True), (STYLE_PLAN, False)):
+                with self.subTest(mode=mode, style=style):
+                    stored = dict(OPTIONS_DEFAULT, mode_options={mode: dict(off, style=style)})
+                    options = plan_options(stored, mode, wastes_gold=(), wastes_resist={}, tower_effects={},
+                                           wastes_features={}, wastes_monsters={})
+                    self.assertEqual((options.allow_advanced, options.allow_generic), (expected, expected))
+
     def test_stored_options_become_plan_options(self):
         stored = {'allow_advanced': True, 'tower_copy': COPY_TO_2, 'copy_per_floor': False,
                   'copy_teams': {TOWER_LEFT: {'1': ['Camellya', 'Sanhua', None]}},
@@ -704,9 +715,10 @@ class AutoPrepareTest(unittest.TestCase):
 
         with mock.patch.multiple('src.task.TowerTask', load_roster=lambda: roster, build_catalog=lambda: entries,
                                  load_effects=lambda: dict(cached or {}), read_record_team=read_record,
-                                 save_effects=lambda effects, refresh: self.saved.append((effects, refresh))):
-            jobs = task.prepare_auto(dict(OPTIONS_DEFAULT, allow_generic=False,
-                                          mode_options={MODE_TOWER: {'style': STYLE_AUTO}}))
+                                 save_effects=lambda effects, refresh: self.saved.append((effects, refresh))), \
+                mock.patch.multiple('src.endgame.planner', generic_entries=lambda _roster: [],
+                                    fill_teams=lambda *_args, **_kwargs: []):  # 只看这两支现成的队怎么排
+            jobs = task.prepare_auto(dict(OPTIONS_DEFAULT, mode_options={MODE_TOWER: {'style': STYLE_AUTO}}))
         return {(job.tower, job.floor): job.pick.entry.members for job in jobs}
 
     def test_unfinished_floors(self):

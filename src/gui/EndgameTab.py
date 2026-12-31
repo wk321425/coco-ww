@@ -1878,13 +1878,15 @@ class EndgameTab(CustomTab):
         self._update_style_view()
 
     def _update_style_view(self):
-        """跟着打法: 全自动分析不看手选, 藏起「全部改回自动」和矩阵加队; 自动打那张卡的说明、矩阵重打次数跟着换。"""
+        """跟着打法: 全自动分析不看手选, 藏起「全部改回自动」、两个开关和矩阵加队; 自动打那张卡的说明、矩阵重打次数跟着换。"""
         mode = self._current_mode()
         auto = is_auto(self.options, mode)
         stable = matrix_stable(self.options)
         for sub, button in self.add_team_buttons.items():
             button.setVisible(mode == MODE_MATRIX and not auto and (stable or sub != MATRIX_STABLE))
         self.auto_button.setVisible(not auto)
+        for check in (self.advanced_check, self.generic_check):  # 全自动分析不看这两个开关(settings.for_style)
+            check.setVisible(not auto)
         for card_mode, label in ((MODE_TOWER, self.tower_caption), (MODE_MATRIX, self.matrix_caption),
                                  (MODE_WASTES, self.wastes_caption)):
             label.setText(RUN_CAPTIONS[card_mode][mode_style(self.options, card_mode)])
@@ -2785,8 +2787,8 @@ class EndgameTab(CustomTab):
         retry.addWidget(QLabel('分也重打'))
         retry.addWidget(QLabel('椰果轴凹'))
         self.matrix_coco_box = NumberBox(2, 0, 9)
-        self.matrix_coco_box.setToolTip('有椰果(进阶)轴的队先用它打, 没到轮椅轴的估分就再凹, 凹满这么多次还不行用轮椅轴打一次保底; '
-                                        '要勾「允许进阶/椰果轴」。0 = 不凹')
+        self.matrix_coco_box.setToolTip('有椰果(进阶)轴的队先用它打, 没到轮椅轴的估分就再凹, 凹满这么多次还不行用轮椅轴打一次保底。'
+                                        '0 = 不凹')
         self.matrix_coco_box.valueChanged.connect(
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_COCO, int(value)))
         retry.addWidget(self.matrix_coco_box)
