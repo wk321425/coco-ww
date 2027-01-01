@@ -1263,6 +1263,9 @@ class BaseWWTask(BaseTask):
     BOOK_BAR_X = 2491.5 / 2560
     BOOK_BAR_END = 1277 / 1440
     BOOK_BAR_LAST = 1268 / 1440
+    # 列表也到 BOOK_BAR_END 为止。按钮中心再往下就贴到、超出这条边：下半截被盖住，模板还认得出，点了没反应
+    # （2027-01-02 实机：荣耀狮像按钮中心 1261，点完 120 秒都没进本）
+    BOOK_BUTTON_LOWEST = BOOK_BAR_END - 0.028
     BOOK_BAR_SLACK = 8 / 1440  # 滑块离头尾不到这么多就算到头
     # 滚轮放在每行左半边名字那一段。中间那排奖励图标（x≈0.63~0.83）自己能横着滚，滚轮落在上面只滚图标、
     # 列表不动，会被当成翻到底而报错（2026-11-22 实机截图）。列表没动时换到头像那一段（x≈0.39~0.45）再滚一次，
@@ -1382,6 +1385,10 @@ class BaseWWTask(BaseTask):
             return None
         want = eligible[serial - 1]
         return next((row for row in rows if row.btn is not None and BossBook.same_name(row.name, want)), None)
+
+    def _book_row_cut(self, row):
+        """这一行的按钮是不是被列表下沿盖住了一截（点了没反应，要再往下翻一屏）。"""
+        return row.btn.y + row.btn.height / 2 > self.BOOK_BUTTON_LOWEST * self.height
 
     def _scan_book_page(self, scan, category, target, frames=1):
         """读当前这一屏（frames 帧，记进 scan），返回第一帧的 BookPage。"""
@@ -1520,6 +1527,7 @@ class BaseWWTask(BaseTask):
         上面插了「限时提前开放」分组或任意多条提示、提示文字在变、Boss 行整体上移下移，都是在整块面板里按名字找，
         找到名字再点它下面同一行的按钮；滚轮跟着列表走，翻页步长按露出来的列表高度定。
         先看当前这一屏（列表可能停在上次的位置），没有就滚到顶，再一屏屏往下翻；
+        目标行的按钮被列表下沿盖住一截时不点，再翻一屏等它整个露出来；
         翻到底还没有就报错（列出读到的名字 / 说明哪一行没按钮），不会随便点一个；最多翻 max_pages 屏（按 10 格一屏算）。
         """
         self.sleep(0.5)
@@ -1536,7 +1544,7 @@ class BaseWWTask(BaseTask):
             hit = self._pick_book_row(page.rows, category, target, serial, scan['seen'], scan['nests'])
         sig = page.sig
         budget = max_pages * self.BOOK_SCROLL_TICKS
-        while hit is None and budget > 0:
+        while (hit is None or self._book_row_cut(hit)) and budget > 0:
             ticks = min(self._book_scroll_ticks(page), budget)
             budget -= ticks
             self._scroll_book(scan, page, -ticks)
@@ -1547,8 +1555,8 @@ class BaseWWTask(BaseTask):
                                               lambda: self._scan_book_page(scan, category, target)) or new
             page = new
             hit = self._pick_book_row(page.rows, category, target, serial, scan['seen'], scan['nests'])
-            if hit is None and page.sig == sig:
-                break  # 两处都翻不动了，到底
+            if page.sig == sig:
+                break  # 两处都翻不动了，到底（这时还只露一截的，也只能点它）
             sig = page.sig
         self._learn_book_names(category, scan['seen'], scan['reads'], scan['nests'])
         if hit is not None:

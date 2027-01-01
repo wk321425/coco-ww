@@ -72,9 +72,11 @@ def weekly_list(early=(), locked=()):
 class BookList:
     """可滚动的列表。banners 是列表上方不跟着滚的提示条 [(文字, y)]，列表可见区从 top 到 0.90。"""
 
-    def __init__(self, items, banners=(), top=0.25, bottom=0.90):
+    def __init__(self, items, banners=(), top=0.25, bottom=0.90, hidden=0.0):
         # banners 里的文字可以是函数(每次 OCR 读到的都不一样，比如倒计时、次数在变)
+        # hidden: 按钮被列表下沿盖住这么多(屏高占比)以内，模板照样认得出(实机 荣耀狮像 盖住 0.017，认到 0.81)
         self.items, self.banners, self.top, self.bottom = items, list(banners), top, bottom
+        self.hidden = hidden
         self.reads = 0
         height = sum(HEADER_H if it['kind'] == 'header' else ROW_H for it in items)
         self.max_offset = max(0.0, height - (bottom - top) + 0.03)
@@ -97,7 +99,7 @@ class BookList:
                 ty = y + BTN_DY[it['button']]
                 cy = ty + TEMPLATE_H / H / 2
                 # 按钮整个露在列表可见区里才看得到（被上下沿裁掉一半的认不出）
-                if it['template'] and self.top <= ty and ty + TEMPLATE_H / H <= self.bottom:
+                if it['template'] and self.top <= ty and ty + TEMPLATE_H / H <= self.bottom + self.hidden:
                     templates.append((0.941, ty))
                 if it['label'] and self.top <= cy - 0.014 and cy + 0.014 <= self.bottom:
                     labels.append((LABEL[it['button']], 0.90, cy - 0.014))
@@ -483,6 +485,40 @@ class ScrollbarTest(BookLearnSandbox):
                             self.assert_row(task, name, target)
                             self.assertEqual(task.scrolls, [])
         self.assertFalse(os.path.exists(BossBook.LEARNED_FILE))  # 分组标题没被当成新 Boss 记下来
+
+    def test_button_cut_by_list_bottom_is_not_clicked(self):
+        # 2027-01-02 实机：荣耀狮像的按钮下半截被列表下沿盖住，认得出、点了没反应，等 120 秒报传送失败
+        end, cut = FarmEchoTask.BOOK_BAR_END, 0
+        for category in ('qiangdi', 'zhange'):
+            book = BookList(list_40(category, True), banners=[('筛选查看各等级奖励', 0.142)], top=0.2, bottom=end,
+                            hidden=0.02)
+            y = book.top
+            for item in book.items:
+                if item['kind'] == 'header':
+                    y += HEADER_H
+                    continue
+                # 一打开列表，这一行的按钮正好被盖住 0.017
+                offset = y + BTN_DY[item['button']] + TEMPLATE_H / H - end - 0.017
+                y += ROW_H
+                if not 0 <= offset <= book.max_offset:
+                    continue
+                cut += 1
+                with self.subTest(target=item['text']):
+                    task = FakeBarTask.make(book, offset)
+                    name = task.click_book_target_by_name(category, item['text'])
+                    self.assert_row(task, name, item['text'])
+                    middle = (task.clicked.y + task.clicked.height / 2) / H
+                    self.assertLessEqual(middle + 0.037 / 2, end)  # 按钮(高 0.037)整个在列表里
+        self.assertGreater(cut, 20)
+
+    def test_cut_row_at_very_end_is_still_clicked(self):
+        # 翻到底了那行还是只露一截：没别的办法，照样点它，别当成没找到
+        book = BookList(list_40('qiangdi', True), top=0.2, bottom=FarmEchoTask.BOOK_BAR_END, hidden=0.02)
+        book.max_offset -= 0.055  # 点滚动条离底还差约 0.035，合起来最后一行的按钮被盖住约 0.01
+        task = FakeBarTask.make(book)
+        name = task.click_book_target_by_name('qiangdi', '聚械机偶')
+        self.assert_row(task, name, '聚械机偶')
+        self.assertGreater((task.clicked.y + task.clicked.height) / H, FarmEchoTask.BOOK_BAR_END)
 
     def test_new_boss_anywhere_is_read_twice_and_learned(self):
         items = list_40('qiangdi', True)
