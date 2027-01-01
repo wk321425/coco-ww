@@ -29,18 +29,26 @@ class Suoming(BaseChar):
         dps = self.is_dps_config()
         # Support passes Unison; DPS consumes it with Rift Cleaver for Seal Master.
         if liberated and not dps:
-            self.click_echo(time_out=0)
+            self.echo_before_leaving()
             return self.switch_next_char(free_intro=True)
 
         if liberated or self.has_intro:
-            if not liberated:
-                self.click_echo(time_out=0)
+            # 声骸不在这里放: 变身会切断旋雷破第 2 段, 妄执差一点就要多打一两段普攻。没放过的等刻心念打完、离场前再放
             if dps:
                 self.click_resonance(send_click=False, time_out=1)
             self.perform_forte()
         else:
             self.continues_normal_attack(1.1)
         self.switch_next_char()
+
+    def echo_before_leaving(self):
+        """声骸在离场前一刻放, 放出来马上切人。她有两套声骸: 暗鸟会变身(约 1.7 秒, 切断手上的招), 另一套脱手, 都这么放。
+
+        大招收招里只按一下会被吞(2027-01-01 实机 8 次全没出), 所以一直按到声骸进冷却, 最多 1 秒。
+        切人时本来就会先处决, 提到变身前面, 免得变了身再去处决。
+        """
+        self.f_break(check_f_on_switch=True)
+        self.click_echo()
 
     def forte_available(self):
         return bool(self.task.find_one(Labels.suoming_forte_e))

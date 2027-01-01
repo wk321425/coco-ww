@@ -234,6 +234,70 @@ class RelayTest(KitSwitchCase):
         self.assertEqual([], self.calls)
 
 
+class SuomingEchoTest(KitSwitchCase):
+    """锁暝的声骸在离场前一刻放(暗鸟会变身): 大招后一直按到放出来再切人, 第二次上场开头不放。"""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.liberated = True
+        so = self.suoming
+        so.continues_normal_attack = lambda *args, **kwargs: self.calls.append('a')
+        so.click_liberation = lambda **kwargs: self.calls.append('r') or self.liberated
+        so.f_break = lambda **kwargs: self.calls.append('f')
+        so.switch_next_char = lambda **kwargs: self.calls.append(('switch', kwargs.get('free_intro', False)))
+
+    def swallow_echo(self, until):
+        """until 之前按的声骸都被收招吞掉, 之后那一下才进冷却。"""
+        self.task.fired = None
+
+        def press():
+            self.calls.append('q')
+            if self.task.now >= until and self.task.fired is None:
+                self.task.fired = self.task.now
+
+        def next_frame():
+            self.task.now += 0.05
+
+        self.suoming.send_echo_key = press
+        self.task.next_frame = next_frame
+        self.task.is_open_world_auto_combat = lambda: False
+        self.suoming.has_cd = lambda name: self.task.fired is not None
+        self.suoming.echo_available = lambda: self.task.fired is None
+
+    def test_presses_until_the_echo_is_out_then_leaves(self):
+        self.swallow_echo(self.task.now + 0.5)
+        self.suoming.has_intro = True
+        self.suoming.do_perform()
+        self.assertEqual(['a', 'r', 'f'], self.calls[:3])  # 先处决再变身
+        self.assertEqual({'q'}, set(self.calls[3:-1]))
+        self.assertGreater(self.calls.count('q'), 1)
+        self.assertEqual(('switch', True), self.calls[-1])
+        self.assertLess(self.task.now - self.task.fired, 0.1)  # 放出来马上切, 不等变身
+
+    def test_leaves_anyway_when_the_echo_never_comes_out(self):
+        self.swallow_echo(self.task.now + 999)
+        start = self.task.now
+        self.suoming.do_perform()
+        self.assertEqual(('switch', True), self.calls[-1])
+        self.assertLess(self.task.now - start, 1.2)
+
+    def test_echo_on_cooldown_does_not_hold_her(self):
+        self.swallow_echo(self.task.now)
+        self.task.fired = start = self.task.now
+        self.suoming.do_perform()
+        self.assertNotIn('q', self.calls)
+        self.assertEqual(start, self.task.now)
+
+    def test_second_visit_keeps_the_echo_for_the_end(self):
+        self.liberated = False
+        self.suoming.has_intro = True
+        self.suoming.click_echo = lambda **kwargs: self.calls.append('q')
+        self.suoming.perform_forte = lambda: self.calls.append('forte')  # 里面最后才放声骸
+        self.suoming.do_perform()
+        self.assertEqual(['a', 'r', 'forte', ('switch', False)], self.calls)
+
+
 class WholeFightTest(KitSwitchCase):
     def visit(self, char, intro):
         """上场一次: 返回 (打多久, 走的时候算不算变奏)。"""
