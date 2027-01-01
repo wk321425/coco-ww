@@ -1,5 +1,5 @@
 """跑轴记录几处线程先后的毛病: 收上一局时别把下一局的画面收走; 手打录屏的开录线程别等自己这局的收尾,
-这局打完了别再按开始录制(按了没人停)。"""
+这局打完了别再按开始录制(按了没人停); 暂停收掉的那局, 恢复时马上另开一局接着记。"""
 import os
 import sys
 import threading
@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.recorder import recorder as recorder_module  # noqa: E402
 from src.recorder import screenrec  # noqa: E402
 from src.recorder.recorder import Recorder, Run  # noqa: E402
 from src.recorder.screenrec import ScreenRec  # noqa: E402
@@ -33,6 +34,80 @@ class SinkHandoverTest(unittest.TestCase):
         self.assertIs(recorder.run, second)
         self.assertIs(recorder.sink.run, second)
         self.assertFalse(recorder.sink.ended)
+
+
+class PauseResumeTest(unittest.TestCase):
+    """F9 暂停再恢复: 暂停时收掉这局, 恢复那一刻(执行器动起来之前)另开一局。"""
+
+    def setUp(self):
+        self.recorder = recorder = Recorder(out_dir='unused')
+        recorder._ensure_writer = lambda: None
+        recorder._auto_combat = SimpleNamespace
+        recorder.owner = SimpleNamespace(enabled=True, config={})
+        self.executor = SimpleNamespace(paused=False)
+        self.task = SimpleNamespace(executor=self.executor, enabled=True, running=True, _in_combat=True)
+        self.runs_at_start = []
+
+        def start(executor):
+            self.runs_at_start.append(recorder.run)
+            executor.paused = False
+
+        self.start = recorder._executor_start_wrapper(start)
+        recorder.start_run(self.task)
+        self.first = recorder.run
+
+    def pause(self):
+        self.executor.paused = True
+        with patch.object(recorder_module, 'TASK_PAUSED_END', 0):
+            self.recorder._end_stopped_run()
+            self.recorder._end_stopped_run()
+        self.assertIsNone(self.recorder.run)
+
+    def resume(self):
+        """在别的线程恢复 (F9、界面按钮都不在执行器线程)。返回恢复后正在记的那局。"""
+        thread = threading.Thread(target=self.start, args=(self.executor,))
+        thread.start()
+        thread.join(5)
+        self.assertFalse(self.executor.paused)
+        return self.recorder.run
+
+    def test_resume_records_before_the_executor_moves(self):
+        self.pause()
+        second = self.resume()
+        self.assertIsNotNone(second)
+        self.assertIsNot(second, self.first)
+        self.assertIs(second.task, self.task)
+        self.assertEqual(self.runs_at_start, [second], '要在解除暂停之前开好, 不然漏第一下按键')
+        self.assertEqual(second.thread, self.first.thread, '按键算执行器线程发的, 不算恢复那个线程')
+
+    def test_short_pause_keeps_the_same_run(self):
+        self.executor.paused = True
+        self.recorder._end_stopped_run()
+        self.assertIs(self.resume(), self.first)
+
+    def test_nothing_to_go_on_with(self):
+        for change in ({'_in_combat': False}, {'enabled': False}, {'running': False}):
+            with self.subTest(change):
+                self.setUp()
+                self.pause()
+                self.task.__dict__.update(change)
+                self.assertIsNone(self.resume())
+
+    def test_a_run_started_meanwhile_is_left_alone(self):
+        """暂停着手打了一局: 恢复时不抢它的, 打完再恢复也不拿旧的那局出来。"""
+        self.pause()
+        manual = Run(None, reads=False, logs=False, manual=True)
+        self.recorder._begin(manual, {})
+        self.assertIs(self.resume(), manual)
+        self.recorder.manual = SimpleNamespace(end=lambda *args: None)
+        self.recorder.end_run('test')
+        self.assertIsNone(self.resume())
+
+    def test_error_does_not_block_resuming(self):
+        self.pause()
+        self.recorder.start_run = lambda *args, **kwargs: 1 / 0
+        self.recorder._log_error = lambda *args: None
+        self.assertIsNone(self.resume())
 
 
 class ToggleStartTest(unittest.TestCase):

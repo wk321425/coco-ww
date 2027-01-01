@@ -300,6 +300,7 @@ class Recorder:
         self.plugin_version = plugin_version
         self.owner = None
         self.run = None
+        self.paused_run = None  # 因为暂停收掉的那局, 恢复时另开一局接着记 (见 resume_run)
         self.queue = queue.SimpleQueue()
         self.local = threading.local()
         self.last_path = None
@@ -331,6 +332,7 @@ class Recorder:
     def install(self):
         from ok.device.interaction_methods.base import BaseInteraction
         from ok.task.task import ExecutorOperation, FindFeature
+        from ok.task.TaskExecutor import TaskExecutor
         from src.char.BaseChar import BaseChar
         from src.combat.CombatCheck import CombatCheck
         from src.task.AutoCombatTask import AutoCombatTask
@@ -357,6 +359,7 @@ class Recorder:
         self._patch(BaseChar, 'perform', self._perform_wrapper)
         self._patch(CombatCheck, 'in_combat', self._in_combat_wrapper)
         self._patch(CombatCheck, 'reset_to_false', self._reset_wrapper)
+        self._patch(TaskExecutor, 'start', self._executor_start_wrapper)
         for cls in self._interaction_classes(BaseInteraction):
             self._patch_interaction(cls)
         setattr(ExecutorOperation, MARK_ATTR, self._mark_method())
@@ -596,11 +599,14 @@ class Recorder:
         elif run is not None and run.task is task:
             self.end_run(getattr(task, 'out_of_combat_reason', '') or 'in_combat False')
 
-    def start_run(self, task):
+    def start_run(self, task, thread=None):
+        """thread: 战斗任务跑在哪个线程, 不给就是现在这个。"""
         owner = self.owner
         config = owner.config if owner is not None else {}
         run = Run(task, reads=bool(config.get(getattr(owner, 'READS_KEY', ''), True)),
                   logs=bool(config.get(getattr(owner, 'LOGS_KEY', ''), True)))
+        if thread is not None:
+            run.thread = thread
         try:
             self.ensure_interaction_patched(task.executor.interaction)
         except Exception:
@@ -612,6 +618,16 @@ class Recorder:
                 self._note_field(run, cached)
         except Exception:
             pass
+
+    def resume_run(self):
+        """暂停过的那局恢复了: 马上另开一局接着记。持宏的队从断开的地方接着打, 一整圈都不判战斗,
+        等下次判战斗才开局的话, 中间这段按键和画面就没有了。"""
+        stopped, self.paused_run = self.paused_run, None
+        if stopped is None or self.run is not None:
+            return
+        task = stopped.task
+        if getattr(task, 'running', False) and getattr(task, '_in_combat', False) and self.should_record(task):
+            self.start_run(task, thread=stopped.thread)
 
     def start_manual_run(self, team_task, by, t0, rec=None):
         """人为操作的一局。team_task 是自动战斗任务(关着的), 只借它认到的队伍和键位写表头; rec 是这局的录屏计划。"""
@@ -641,6 +657,7 @@ class Recorder:
             self.idle_sink = None
             self.sink = sink
             self.run = run
+            self.paused_run = None
 
     def end_run(self, reason):
         # 执行器线程、手打的采集线程、写盘线程的看门狗都可能来收尾, 只让一个收
@@ -925,6 +942,19 @@ class Recorder:
 
         return reset_to_false
 
+    def _executor_start_wrapper(self, original):
+        recorder = self
+
+        def start(executor, *args, **kwargs):
+            # 赶在解除暂停之前开局, 恢复后的第一下按键才记得到
+            try:
+                recorder.resume_run()
+            except Exception as e:
+                recorder._log_error('跑轴记录: 恢复后接着记出错', e)
+            return original(executor, *args, **kwargs)
+
+        return start
+
     def _next_frame_wrapper(self, original):
         recorder = self
 
@@ -1021,7 +1051,7 @@ class Recorder:
           可队伍代码里 try: next_frame() except Exception 会把它吞掉, 框架抛之前已经清了 current_task, 之后不再抛,
           轴照跑、任务一直算在跑; 出错被执行器直接 disable() 也不走 reset_to_false。关掉 TASK_DISABLED_END 秒还开着就收。
         - 点了 coco-ww 的停止: 执行器暂停, 轴停在 sleep 里等, 任务开着、也算在跑。停了 TASK_PAUSED_END 秒就收,
-          接着开始的话下次判战斗另开一局。
+          接着开始的话马上另开一局接着记 (resume_run)。
         - 任务没关但不在跑了、TASK_STOPPED_END 秒没判过战斗。
         """
         run = self.run
@@ -1041,6 +1071,7 @@ class Recorder:
                 run.paused_at = now
             elif now - run.paused_at >= TASK_PAUSED_END:
                 self.end_run(TASK_PAUSED_REASON)
+                self.paused_run = run
             return
         run.paused_at = None
         if not getattr(task, 'running', True) and now - run.checked_at >= TASK_STOPPED_END:
