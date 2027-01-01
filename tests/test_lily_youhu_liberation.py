@@ -165,6 +165,9 @@ class YouhuGame:
     def time(self):
         return self.now
 
+    def time_elapsed_accounting_for_freeze(self, start, _=False):
+        return self.now - start
+
     def next_frame(self):
         self.now += STEP
         if self.cast_at and self.back_at is None and self.now - self.cast_at >= 6.7:

@@ -21,7 +21,7 @@ from src.char.CharFactory import (
     get_char_by_pos,
 )
 from src.combat.CombatCheck import CombatCheck
-from src.task import con_ring
+from src.task import con_ring, kit_switch
 from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
 from src.task.con_ring import con_colors, con_hud_visible  # noqa: con_colors 老队伍代码从这里 import
 
@@ -36,6 +36,7 @@ FIRST_LOCK_TIME_OUT = 1.0
 # 自动打本, 宏跑着的时候: 这么久没见到队伍 HUD 了, 按键前看一眼是不是已经出结算页; 最快隔 FIGHT_OVER_INTERVAL 看一次(秒)
 HUD_GONE_LOOK = 2.0
 FIGHT_OVER_INTERVAL = 1.0
+CUTSCENE_INTRO_TIME_OUT = 8  # 守岸人变奏进场的演出约 4.8 秒, 平时切人等 5 秒(野外 3 秒)不够
 
 
 class NotInCombatException(Exception):
@@ -851,7 +852,18 @@ class BaseCombatTask(CombatCheck):
                 current_char, current_char, has_intro, 'no_candidate_above_no_priority')
 
         highest_priority = max(priority for priority, _ in prioritized_candidates)
+        if highest_priority < SwitchPriority.MUST and kit_switch.enabled(self):
+            able = [char for _, char in prioritized_candidates]
+            if not has_intro:
+                able = [char for char in able if not self._target_has_switch_cd(char)] or able
+            target, reason = kit_switch.pick(self, current_char, able, has_intro)
+            if target:
+                return self._log_switch_choice(current_char, target, has_intro, reason)
         candidates = [char for priority, char in prioritized_candidates if priority == highest_priority]
+        if highest_priority < SwitchPriority.MUST and not kit_switch.enabled(self) and kit_switch.simple(self):
+            target, reason = kit_switch.pick_simple(self, current_char, candidates, has_intro)
+            if target:
+                return self._log_switch_choice(current_char, target, has_intro, reason)
 
         if has_intro:
             if highest_priority >= SwitchPriority.MUST:
@@ -950,6 +962,13 @@ class BaseCombatTask(CombatCheck):
                 current_con = current_char.get_current_con()
             if current_con == 1:
                 has_intro = True
+        if not free_intro and (seconds := kit_switch.hold(self, current_char, has_intro)) > 0:
+            logger.info(f'kit switch: {current_char} stays {seconds:.1f}s, has_intro {has_intro} con {current_con:.2f}')
+            current_char.kit_held_for = current_char.last_switch_in_time
+            current_char.top_up(seconds, until_con_full=not has_intro)
+            if not has_intro:
+                current_con = current_char.get_current_con()
+                has_intro = current_con == 1
 
         switch_to = self._choose_switch_target(current_char, has_intro, target_low_con=target_low_con)
         if not switch_to or switch_to == current_char:
@@ -963,12 +982,34 @@ class BaseCombatTask(CombatCheck):
             f'current_con {current_con}')
         # if self.debug:
         #     self.screenshot(f'switch_next_char_{current_con}')
+        start = time.time()
+        previous_skip = self.skip_combat_check
+        try:
+            switched = self._press_until_switched(current_char, switch_to, has_intro, start, target_low_con)
+        finally:
+            # 判了脱战会清成 False(do_reset_to_false), 那就别再改回 True
+            self.skip_combat_check = previous_skip and self.skip_combat_check
+        if switched is None:
+            return
+        switch_to, has_intro = switched
+
+        if post_action:
+            logger.debug(f'post_action {post_action}')
+            post_action(switch_to, has_intro)
+        logger.info(f'switch_next_char end {(current_char.last_switch_time - start):.3f}s')
+
+    def _press_until_switched(self, current_char, switch_to, has_intro, start, target_low_con):
+        """按号码键直到队伍 HUD 换成 switch_to。协奏中途满了会重新挑人, 所以返回 (最后切到的人, 有没有变奏);
+        重新挑的时候没人可切返回 None。"""
         from src.char.ShoreKeeper import ShoreKeeper
         last_click = 0
-        start = time.time()
+        previous_skip = self.skip_combat_check
         while True:
-            if not (isinstance(switch_to, ShoreKeeper) and has_intro):
-                self.check_combat()
+            # 守岸人变奏进场有约 4.8 秒演出, 队伍 HUD 和怪都看不到: 这段按键、等待都不判脱战, 切人也多等一会儿
+            # (2027-01-01 矩阵 6 局中 2 局误判, 接着打时还当场上是上一个人, 每次白丢 18 秒)
+            cutscene = isinstance(switch_to, ShoreKeeper) and has_intro
+            self.skip_combat_check = previous_skip or cutscene
+            self.check_combat()
             self.check_team_changed()
             now = time.time()
             _, current_index, _ = self.in_team()
@@ -984,8 +1025,9 @@ class BaseCombatTask(CombatCheck):
                             f"{current_char} can't find next char to switch to after intro refresh, "
                             f"performing too fast add a normal attack")
                         current_char.continues_normal_attack(0.2)
-                        return
+                        return None
                     logger.info(f'switch_next_char refreshed target after intro became available: {switch_to}')
+                    continue  # 换了人、有了变奏: 先重新定要不要判脱战, 再按键
                 self._apply_intro_flags(current_char, switch_to, has_intro)
                 if has_intro:
                     current_char.f_break(check_f_on_switch=True)
@@ -1007,7 +1049,8 @@ class BaseCombatTask(CombatCheck):
                 #     self.screenshot(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
                 # Intro animations can briefly hide the whole party HUD.
                 # Wait for it to return before deciding that combat ended.
-                if now - start > self.switch_char_time_out:
+                if now - start > (max(self.switch_char_time_out, CUTSCENE_INTRO_TIME_OUT) if cutscene
+                                  else self.switch_char_time_out):
                     self.raise_not_in_combat(
                         f'switch too long failed chars_{current_char}_to_{switch_to}, {now - start}')
                 self.next_frame()
@@ -1028,13 +1071,8 @@ class BaseCombatTask(CombatCheck):
                     current_time = time.time()
                     self.add_freeze_duration(current_time, switch_to.intro_motion_freeze_duration, -100)
                     current_char.last_outro_time = current_time
-                break
+                return switch_to, has_intro
             self.next_frame()
-
-        if post_action:
-            logger.debug(f'post_action {post_action}')
-            post_action(switch_to, has_intro)
-        logger.info(f'switch_next_char end {(current_char.last_switch_time - start):.3f}s')
 
     def find_mouse_forte(self):
         return self.find_one('mouse_forte', horizontal_variance=0.025, vertical_variance=0.015, threshold=0.6,

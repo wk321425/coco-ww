@@ -2,9 +2,16 @@ import time
 
 from src.Labels import Labels
 from src.char.BaseChar import BaseChar
+from src.task import kit_switch
 
 
 class Hsin(BaseChar):
+    # 变奏·应世相之后的那次转相给心 5 秒同奏: 这时切锁暝, 锁暝放同奏变奏(进念深、+200 妄执), 打完协奏满了变奏回来,
+    # 心直接进统御众机、照世心 300 点满, 不用自己攒。心锁莉的轴就是这么接的。只在按机制切人的队里用(kit_switch.KIT_TEAMS)。
+    UNISON = 5.0
+    # 回来时还在心相心生里(45 秒)才算接上, 过了就当重新开始
+    RELAY_TIMEOUT = 45.0
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.lib2_cast_this_turn: bool = False
@@ -12,6 +19,9 @@ class Hsin(BaseChar):
         self.finisher_e_sent: bool = False
         self.h2_completed: bool = False
         self.h2_guard_until: float = 0.0
+        self.unison_armed: bool = False
+        self.unison_start: float = -1
+        self.relay_start: float = -1
 
     def skip_combat_check(self):
         if self.h2_guard_until and time.time() >= self.h2_guard_until:
@@ -25,14 +35,52 @@ class Hsin(BaseChar):
         self.finisher_e_sent = False
         self.h2_completed = False
         self.h2_guard_until = 0.0
+        self.unison_start = -1
+        if self.relay_back():
+            # 转相已经放过, 人在照世相: 接着打临寰宇 -> 万阙垂天
+            self.finisher_start = time.time()
+            self.unison_armed = False
+            self.logger.info(f'Hsin back from unison relay, has_intro={self.has_intro}')
+        elif self.has_intro:
+            self.unison_armed = True
+        self.relay_start = -1
         self.logger.debug(f'Hsin perform start: has_intro={self.has_intro}')
         try:
             self.perform_everything()
         finally:
             self.h2_guard_until = 0.0
         self.logger.debug(f'Hsin switch_next_char start: lib2_cast={self.lib2_cast_this_turn}')
-        self.switch_next_char()
+        relay = self.has_unison()
+        if relay:
+            self.relay_start = time.time()
+        self.switch_next_char(free_intro=relay)
         self.logger.debug('Hsin switch_next_char end')
+
+    def relay_back(self) -> bool:
+        return (self.relay_start > 0
+                and self.time_elapsed_accounting_for_freeze(self.relay_start) < self.RELAY_TIMEOUT)
+
+    def has_unison(self) -> bool:
+        return (self.unison_start > 0
+                and self.time_elapsed_accounting_for_freeze(self.unison_start) < self.UNISON)
+
+    def unison_partner(self):
+        """能响应同奏的队友。不是按机制切人的队、他倒了切不上, 都算没有。"""
+        if not kit_switch.enabled(self.task):
+            return None
+        return next((char for char in self.task.chars
+                     if char and char is not self and char.answers_unison and self.task.switchable(char)), None)
+
+    def start_relay(self) -> bool:
+        """刚放完转相: 有同奏、有人能响应就先切给他。"""
+        armed, self.unison_armed = self.unison_armed, False
+        if not armed or self.unison_partner() is None:
+            return False
+        self.unison_start = time.time()
+        self.logger.info('Hsin unison: hand over after R1')
+        # 照世相 E 按出去就走, 动作不用等
+        self.click_resonance(send_click=False, has_animation=False, time_out=0.8)
+        return True
 
     def perform_everything(self):
         start = time.time()
@@ -118,6 +166,8 @@ class Hsin(BaseChar):
                 if self.lib2_cast_this_turn:
                     self.logger.debug('Hsin rotation end: lib2 cast')
                     return
+                if self.start_relay():
+                    return
             elif heavy_type:
                 remaining = phase_duration - self.time_elapsed_accounting_for_freeze(phase_start)
                 self.handle_heavy(heavy_type)
@@ -176,6 +226,11 @@ class Hsin(BaseChar):
 
     def lib(self, after_heavy: bool = False) -> bool:
         self.logger.debug('Hsin liberation start')
+        if not self.task.in_team()[0]:
+            # 镇寰宇的演出把界面整个遮住约 2 秒, 亮光会被当成大招图标; 这时按 R 没用, 等界面回来却会当成放过了
+            # (2027-01-01 06:31:20 实机: 万阙垂天没放就切给了莉莉)
+            self.logger.debug('Hsin liberation end: HUD hidden')
+            return False
         # A confirmed H2 allows the generic R icon; the helper still must confirm animation.
         is_lib2 = after_heavy or bool(self.task.find_one(Labels.hsin_lib2, threshold=0.7))
         has_feature = is_lib2 or bool(self.task.find_one(Labels.hsin_lib1, threshold=0.7))
@@ -193,6 +248,7 @@ class Hsin(BaseChar):
             elif self.finisher_start is None:
                 # Start the finishing budget after R1 animation, accounting for subsequent freezes.
                 self.finisher_start = time.time()
+                self.mark_inner('R 转相')
                 self.logger.debug('Hsin finisher start: duration=18')
                 self.logger.info('Hsin finisher start: R1 confirmed, duration=18')
         self.logger.debug(f'Hsin liberation end: cast={liberated}, lib2={is_lib2}')
@@ -240,6 +296,10 @@ class Hsin(BaseChar):
         self.logger.debug(f'Hsin heavy: type={heavy_type}, confirmed={confirmed}')
         if confirmed and heavy_type == 2:
             self.h2_completed = True
+        # 每 24 秒才有一次高倍率的那种, 没转好时放出去的是普通的, 不重新计时
+        name = '镇寰宇(承天则)' if heavy_type == 2 else '镇红尘(了尘愿)'
+        if confirmed and kit_switch.inner_ready(self, name):
+            self.mark_inner(name)
         return confirmed
 
     def wait_for_lib2(self, after_heavy: bool = False) -> bool:

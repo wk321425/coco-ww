@@ -8,6 +8,7 @@ class Suoming(BaseChar):
     FORTE_TIMEOUT = 15
     RESONANCE_HOLD_TIMEOUT = 6
     RESONANCE_READY_TIMEOUT = 8
+    answers_unison = True  # 变奏·同奏: 进念深、+200 妄执
 
     def is_dps_config(self):
         return bool(self.task and self.task.char_config.get('Suoming DPS', False))

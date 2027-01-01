@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.char.BaseChar import CharType, SwitchPriority  # noqa: E402
 from src.char.Lily import Lily  # noqa: E402
+from src.combat.CombatCheck import CombatCheck  # noqa: E402
 
 
 class FakeTask:
@@ -147,6 +148,63 @@ class LilyWakeUpTest(unittest.TestCase):
         with patch('src.char.Lily.time.time', task.time):
             self.assertFalse(lily.wake_up())
         self.assertEqual([], task.presses)
+
+    def test_combat_check_is_skipped_in_the_white_flash_after_the_cast(self):
+        # 2027-01-01 06:23:24: 变奏上场放完大招, 满屏白光认不出「结束」, 判脱战按了 3 秒中键, 之后一直睡着没人管
+        lily, task = self.switch_in(slept=0.1)
+        lily.has_intro = True
+        self.assertFalse(lily.in_slumberland())
+        self.assertTrue(lily.skip_combat_check())
+        task.now += Lily.SLUMBERLAND_FRESH
+        lily.in_slumberland = lambda: False
+        self.assertFalse(lily.skip_combat_check())  # 过了这几秒还没在睡, 照常判脱战
+
+    def test_combat_restarts_with_her_asleep(self):
+        # 已经被判成脱战、人还睡着: 看到血条就开打, 不等锁上怪(睡着锁不上, 会一直报「选择目标失败」)
+        class Check(CombatCheck):
+            def __init__(self, char):
+                self.chars, self.locks = [None, char], 0
+                self._in_combat, self.in_liberation = False, False
+                self.config = {'Auto Target': True}
+                self.target_enemy_error_notified = False
+
+            def target_enemy(self, wait=True, time_out=None, check_health=False):
+                self.locks += 1
+                return False
+
+            should_start_combat_by_key = has_target = lambda self: False
+            load_chars = check_health_bar = lambda self: True
+            find_one = log_info = log_error = lambda self, *args, **kwargs: None
+            tr = lambda self, text: text
+
+        lily, _ = self.switch_in(slept=8)
+        for asleep, started, locks in ((True, True, 0), (False, False, 1)):
+            with self.subTest(asleep=asleep):
+                lily.in_slumberland = lambda: asleep
+                task = Check(lily)
+                self.assertEqual(started, bool(task.do_check_in_combat(False)))
+                self.assertEqual(locks, task.locks)
+
+    def test_retarget_stops_once_she_is_seen_asleep(self):
+        # 2027-01-01 06:32:09: 平切上来她已经在睡, 程序记的场上还是心(切人收尾先按 F, 会判一次脱战), 按了 26 秒中键
+        lily, task = self.switch_in(slept=43)
+
+        class Check(CombatCheck):
+            chars = [None, lily]
+            clicks = 0
+
+            def middle_click(self, **_):
+                self.clicks += 1
+
+            def next_frame(self):
+                task.now += 0.1
+
+            has_target = f_grace_hold = lambda self: False
+
+        check = Check.__new__(Check)
+        with patch('src.combat.CombatCheck.time.time', task.time):
+            self.assertTrue(check.target_enemy(time_out=30))
+        self.assertLess(check.clicks, 5)  # 「结束」按钮晚 0.1~0.2 秒才亮, 亮了就停
 
 
 if __name__ == '__main__':

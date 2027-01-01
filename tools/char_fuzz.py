@@ -329,6 +329,12 @@ class FakeTask:
     def wait_in_team_and_world(self, time_out=10, raise_if_not_found=True):
         return self.wait_until(self.in_team_and_world, time_out=time_out)
 
+    def ocr(self, *args, **kwargs):
+        self.read()
+        if self.flag(('ocr', self.current_index)):
+            return [FakeBox(str(self.rng.integers(0, 80)))]
+        return []
+
     def find_one(self, feature_name=None, box=None, threshold=0.6, template=None, **kwargs):
         self.read()
         key = feature_name if isinstance(feature_name, str) else 'template'

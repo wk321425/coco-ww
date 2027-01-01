@@ -44,7 +44,16 @@ class Lily(BaseChar):
     def skip_combat_check(self):
         # Slumberland cannot lock on normally. Keep the short handoff alive
         # while its visible End control is present; switching restores checks.
-        return self.in_slumberland() or self.slumberland_button_pending()
+        return self.in_slumberland() or self.slumberland_button_pending() or self.just_fell_asleep()
+
+    def just_fell_asleep(self):
+        """刚放完大招还没切走。这时满屏白光, 「结束」按钮在也认不出来(2027-01-01 实机约 0.3 秒),
+        照常判脱战会按 3 秒中键找怪, 睡着锁不上, 就当成打完了(日志里 32 次大招断了 8 次)。"""
+        return (self.slumberland_start > 0 and self.last_switch_in_time <= self.slumberland_start
+                and self.time_elapsed_accounting_for_freeze(self.slumberland_start) < self.SLUMBERLAND_FRESH)
+
+    def cannot_lock_on(self):
+        return self.in_slumberland()
 
     def slumberland_button_pending(self):
         """没变奏刚切上场, 可能在睡但按钮还没亮。这时判脱战会一直按中键找怪, 睡着又锁不上, 能卡十几秒。"""
@@ -120,6 +129,16 @@ class Lily(BaseChar):
         # 睡着就等这一下变奏: 永绽叫醒她还送梦香, 这时大招也转好了, 所以排在别人前面。
         # 主C等太久(MAIN_DPS_MAX_WAIT)和别人报的 MUST 还是压得过它。
         return max(priority, SwitchPriority.HIGH)
+
+    def kit_ready_in(self):
+        # 安魂语 25 秒里不叫她; 过了就算没变奏, 睡着上来按 R 也叫得醒(wake_up)
+        if not self.slumberland_block_active() or self.slumberland_block <= self.SLUMBERLAND_SIGHTING_BLOCK:
+            return 0.0
+        return max(0.0, self.SLUMBERLAND_INTRO_LOCKOUT
+                   - self.time_elapsed_accounting_for_freeze(self.slumberland_start))
+
+    def can_top_up(self):
+        return not self.in_slumberland()
 
     def slumberland_block_active(self):
         return (self.slumberland_start > 0
