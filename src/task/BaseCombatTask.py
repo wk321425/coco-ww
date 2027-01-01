@@ -1242,17 +1242,14 @@ class BaseCombatTask(CombatCheck):
             held = self.__dict__['_held_inputs'] = set()
         return held
 
-    def send_key_down(self, key, after_sleep=0):
-        self._held().add(('key', str(key).lower()))
-        return super().send_key_down(key, after_sleep=after_sleep)
+    def before_input(self, hold=None):
+        # 真要按下去了才记: 等暂停时取消掉的那一下没按过, 记了会去松玩家自己按着的键
+        if hold is not None:
+            self._held().add(hold)
 
     def send_key_up(self, key, after_sleep=0):
         self._held().discard(('key', str(key).lower()))
         return super().send_key_up(key, after_sleep=after_sleep)
-
-    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
-        self._held().add(('mouse', key))
-        return super().mouse_down(x, y, name=name, key=key)
 
     def mouse_up(self, name=None, key="left"):
         self._held().discard(('mouse', key))
