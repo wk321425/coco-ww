@@ -40,14 +40,18 @@ SCENE_TEXT = {
 }
 SCENE_ZH = {SCENE_MATRIX: "矩阵", SCENE_TOWER: "深塔", SCENE_WASTES: "海墟", SCENE_FARM: "刷4C", SCENE_GENERAL: "通用"}
 
-# 定位: 四选一。加这一项之前导出的包没有, 读出来是 None
+# 定位: 五选一。加这一项之前导出的包没有, 读出来是 None
 STYLE_COCO, STYLE_ADVANCED, STYLE_WHEELCHAIR, STYLE_WASTES_UPPER = "coco", "advanced", "wheelchair", "wastes_upper"
-STYLES = (STYLE_COCO, STYLE_ADVANCED, STYLE_WHEELCHAIR, STYLE_WASTES_UPPER)
+STYLE_FARM = "farm4c"
+STYLES = (STYLE_COCO, STYLE_ADVANCED, STYLE_WHEELCHAIR, STYLE_WASTES_UPPER, STYLE_FARM)
 STYLE_TEXT = {
     STYLE_COCO: "Hardcore", STYLE_ADVANCED: "Advanced", STYLE_WHEELCHAIR: "Easy",
-    STYLE_WASTES_UPPER: "Wastes 1st half",
+    STYLE_WASTES_UPPER: "Wastes 1st half", STYLE_FARM: "4C farming",
 }
-STYLE_ZH = {STYLE_COCO: "椰果", STYLE_ADVANCED: "进阶", STYLE_WHEELCHAIR: "轮椅", STYLE_WASTES_UPPER: "海墟上半"}
+STYLE_ZH = {
+    STYLE_COCO: "椰果", STYLE_ADVANCED: "进阶", STYLE_WHEELCHAIR: "轮椅", STYLE_WASTES_UPPER: "海墟上半",
+    STYLE_FARM: "刷4C",
+}
 
 ROVER_FORMS = ("spectro", "aero", "havoc", "electro")
 ROVER_FORM_TEXT = {
@@ -118,18 +122,21 @@ def _int(value, low, high, message, field, member):
     return number
 
 
+def _clean_scenes(raw):
+    """场景按固定顺序排好, 不认识的丢掉; 选了通用就只留通用。不是列表或一个都不认识是空列表。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    scenes = [scene for scene in SCENES if scene in raw]
+    return [SCENE_GENERAL] if SCENE_GENERAL in scenes else scenes
+
+
 def clean_details(raw, team, need_style=False):
     """校验并整理 details; 不全或不对就抛 DetailsError。team 是三个类名(任意顺序)。
     定位没有或不认识时是 None(旧包没有这一项); need_style: 导出窗口用, 没选定位也算不全。"""
     if not isinstance(raw, dict):
         raise DetailsError("Team details are missing")
     team = {str(name) for name in team}
-    scenes = raw.get("scenes")
-    if not isinstance(scenes, (list, tuple)):
-        raise DetailsError("Pick at least one scene", "scenes")
-    scenes = [scene for scene in SCENES if scene in set(scenes)]
-    if SCENE_GENERAL in scenes:
-        scenes = [SCENE_GENERAL]
+    scenes = _clean_scenes(raw.get("scenes"))
     if not scenes:
         raise DetailsError("Pick at least one scene", "scenes")
     style = raw.get("style")
@@ -198,6 +205,14 @@ def code_style(code):
         if isinstance(source, dict) and source.get("style") in STYLES:
             return source["style"]
     return None
+
+
+def code_scenes(code, details=None):
+    """工坊索引里一份代码的场景: 作者填的(details, read_details 读出来的) → 工坊标的(索引条目上的 scenes, 只有没填配置的老包有);
+    都没有是空列表。只给工坊列表显示和筛选用, 自动打本认没填配置的老包还是看说明文字。"""
+    if details is not None:
+        return list(details["scenes"])
+    return _clean_scenes(code.get("scenes"))
 
 
 def read_details(manifest, team=None):

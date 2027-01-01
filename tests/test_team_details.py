@@ -17,7 +17,7 @@ from ok.util.config import Config  # noqa: E402
 from src.char import CustomCharLoader as loader  # noqa: E402
 from src.char.BaseChar import Elements  # noqa: E402
 from src.char.TeamDetails import (  # noqa: E402
-    STYLE_TEXT, DetailsError, bump_version, card_html, clean_details, compose_description, guess_rover_form,
+    STYLE_TEXT, DetailsError, bump_version, card_html, clean_details, code_scenes, compose_description, guess_rover_form,
     load_export_drafts, parse_legacy_description, read_details, save_export_draft,
 )
 from src.endgame import axis_catalog  # noqa: E402
@@ -63,6 +63,14 @@ class CleanDetailsTest(unittest.TestCase):
     def test_general_scene_stands_alone(self):
         details = clean_details(raw_details(scenes=['matrix', 'general']), TEAM)
         self.assertEqual(details['scenes'], ['general'])
+
+    def test_workshop_scenes_fill_in_for_old_packages(self):
+        details = clean_details(raw_details(), TEAM)
+        self.assertEqual(code_scenes({'scenes': ['wastes']}, details), ['matrix', 'tower'])  # 作者填的优先
+        self.assertEqual(code_scenes({'scenes': ['farm4c', 'matrix', 'x']}), ['matrix', 'farm4c'])
+        self.assertEqual(code_scenes({'scenes': ['farm4c', 'general']}), ['general'])
+        for bad in ({}, {'scenes': None}, {'scenes': 'matrix'}, {'scenes': []}, {'scenes': ['x', 1, []]}):
+            self.assertEqual(code_scenes(bad), [])
 
     def test_style_is_optional_when_reading_but_needed_to_export(self):
         # 旧包没有定位, 以后多出来的新定位旧版不认识: 都照样读得出来, 只是没有定位
@@ -122,7 +130,8 @@ class ComposeTest(unittest.TestCase):
         ])
 
     def test_style_shows_in_text_and_card(self):
-        for style, word in (('coco', '椰果'), ('advanced', '进阶'), ('wheelchair', '轮椅'), ('wastes_upper', '海墟上半')):
+        for style, word in (('coco', '椰果'), ('advanced', '进阶'), ('wheelchair', '轮椅'), ('wastes_upper', '海墟上半'),
+                            ('farm4c', '刷4C')):
             with self.subTest(style):
                 details = clean_details(raw_details(style=style), TEAM)
                 text = compose_description(details, zh)
@@ -426,6 +435,24 @@ class ExportDialogTest(unittest.TestCase):
         self.assertEqual([dialog.table.item(row, column).text() for row in range(5)],
                          [dialog.tr('Easy'), '—', '—', dialog.tr('Hardcore'), dialog.tr('Easy')])
         self.assertIsNotNone(dialog.table.cellWidget(0, len(headers) - 1))
+
+    def test_workshop_table_shows_and_filters_the_scenes(self):
+        from src.gui.CharacterCodeTab import WORKSHOP_UNTAGGED, WorkshopDialog
+        base = {'members': TEAM, 'team': ', '.join(TEAM), 'description': 'x', 'author': 'a', 'version': '1.0.0'}
+        codes = [{**base, 'details': raw_details()},  # 矩阵+深塔, 作者填的
+                 {**base, 'scenes': ['wastes', 'tower']},  # 工坊标的: 老包没有 details
+                 {**base, 'scenes': ['general']}, base]
+        dialog = WorkshopDialog(codes, parent=self.window)
+        headers = [dialog.table.horizontalHeaderItem(column).text() for column in range(dialog.table.columnCount())]
+        column = headers.index(dialog.tr('Scene'))
+        tower, wastes = dialog.tr('Tower'), dialog.tr('Wastes')
+        self.assertEqual([dialog.table.item(row, column).text() for row in range(4)],
+                         [f"{dialog.tr('Matrix')}/{tower}", f'{tower}/{wastes}', dialog.tr('General'), '—'])
+        for scene, rows in (('', [0, 1, 2, 3]), ('matrix', [0, 2]), ('tower', [0, 1, 2]), ('wastes', [1, 2]),
+                            ('farm4c', [2]), ('general', [2]), (WORKSHOP_UNTAGGED, [3])):
+            with self.subTest(scene):
+                dialog.scene_filter_combo.setCurrentIndex(dialog.scene_filter_combo.findData(scene))
+                self.assertEqual([codes.index(code) for code in dialog.filtered_codes], rows)
 
     def test_four_star_has_no_signature(self):
         dialog = self.dialog(raw_details())

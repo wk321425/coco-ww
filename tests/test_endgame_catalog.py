@@ -187,6 +187,7 @@ class WorkshopEntriesTest(unittest.TestCase):
         cases = (('coco', '心锁莉轮椅轴', KIND_ADVANCED, '椰果'), ('wheelchair', '心锁莉椰果轴', KIND_WHEELCHAIR, '轮椅'),
                  ('advanced', '心锁莉轴', KIND_NORMAL, '进阶'), ('advanced', '心锁莉轮椅轴', KIND_NORMAL, '进阶'),
                  ('advanced', '心锁莉进阶轴', KIND_ADVANCED, '进阶'), ('wastes_upper', '心锁莉轴', KIND_WASTES_UPPER, '海墟上半'),
+                 ('farm4c', '心锁莉轴', KIND_FARM, '刷4C'), ('farm4c', '速刷4C', KIND_FARM, '刷4C'),
                  (None, '心锁莉轮椅轴', KIND_WHEELCHAIR, '轮椅'), ('没见过', '心锁莉轴', KIND_NORMAL, '普通'))
         for style, description, kind, label in cases:
             with self.subTest(style=style, description=description):

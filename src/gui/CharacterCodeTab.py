@@ -42,7 +42,7 @@ from src.char.CustomCharLoader import (
 )
 from src.char.TeamDetails import (
     MAX_CHAIN, MAX_REFINE, MAX_WEAPON_NAME, ROVER_FORM_TEXT, ROVER_FORMS, SCENE_GENERAL, SCENE_TEXT, SCENES,
-    STYLE_TEXT, STYLES, code_style,
+    STYLE_TEXT, STYLES, code_scenes, code_style,
     WEAPON_ANY, WEAPON_OTHER, WEAPON_SIGNATURE, DetailsError, bump_version, card_html, clean_details,
     compose_description, guess_rover_form, has_signature, load_export_drafts, parse_legacy_description,
     read_details, rover_form_element, save_export_draft,
@@ -1355,12 +1355,11 @@ class WorkshopDialog(TranslatedDialog):
                 if selected_char.casefold() not in members:
                     continue
             if selected_scene:
-                details = self._code_details(code)
+                scenes = code_scenes(code, self._code_details(code))
                 if selected_scene == WORKSHOP_UNTAGGED:
-                    if details is not None:
+                    if scenes:
                         continue
-                elif details is None or not (selected_scene in details["scenes"]
-                                             or SCENE_GENERAL in details["scenes"]):
+                elif selected_scene not in scenes and SCENE_GENERAL not in scenes:
                     continue
 
             if query:
@@ -1401,7 +1400,7 @@ class WorkshopDialog(TranslatedDialog):
             # Take only the first non-empty line for a crisp single-line preview in table
             lines = [line.strip() for line in raw_desc.splitlines() if line.strip()]
             desc = lines[0] if lines else ""
-            scenes = "/".join(self.tr(SCENE_TEXT[scene]) for scene in details["scenes"]) if details else "—"
+            scenes = "/".join(self.tr(SCENE_TEXT[scene]) for scene in code_scenes(code, details)) or "—"
             style = code_style(code)
             style = self.tr(STYLE_TEXT[style]) if style else "—"
             # 悬停: 有配置的是卡片(头像+号位+链数+共效+武器+说明), 旧包照旧是整段原文

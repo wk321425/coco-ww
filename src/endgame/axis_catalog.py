@@ -516,14 +516,15 @@ def _apply_override(entry, override):
 
 
 # 定位 -> 类别。进阶不在里面: 见 _with_style
-STYLE_KINDS = {'coco': KIND_ADVANCED, 'wheelchair': KIND_WHEELCHAIR, 'wastes_upper': KIND_WASTES_UPPER}
+STYLE_KINDS = {'coco': KIND_ADVANCED, 'wheelchair': KIND_WHEELCHAIR, 'wastes_upper': KIND_WASTES_UPPER,
+               'farm4c': KIND_FARM}
 _STYLE_LINE = re.compile(r'^定位[:：].*$', re.MULTILINE)
 
 
 def _with_style(entry, style):
-    """作者填的或工坊标的定位说了算, 不再从说明里猜。刷图的不动。
+    """作者填的或工坊标的定位说了算, 不再从说明里猜。认出来是刷图的不改成别的。
     进阶: 名字说明里自己写了进阶椰果的照旧算进阶(默认不选), 其余算普通(没有轮椅轴时照样用)。"""
-    if style is None or entry.kind == KIND_FARM:
+    if style is None or (entry.kind == KIND_FARM and STYLE_KINDS.get(style) != KIND_FARM):
         return entry
     kind = STYLE_KINDS.get(style) or (KIND_ADVANCED if entry.kind == KIND_ADVANCED else KIND_NORMAL)
     details = {**entry.details, 'style': style} if entry.details is not None else None  # 悬停卡片上也写出来
