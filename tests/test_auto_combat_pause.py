@@ -5,13 +5,17 @@
 import os
 import sys
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.char.BaseChar import BaseChar
+import numpy as np
+
+from ok.task.TaskExecutor import TaskExecutor
+from src.char.BaseChar import BaseChar, CharPerformTimeout
 from src.task.AutoCombatTask import AutoCombatTask
 
 
@@ -153,6 +157,89 @@ class PauseTest(unittest.TestCase):
 
         self.fight(perform)
         self.assertEqual([call.args[0] for call in self.keys.send_key.call_args_list], ['1', '2'])
+
+    def test_pause_while_a_timed_out_perform_switches_away_is_just_waited_out(self):
+        """上场超时后切人那几下不在出招里了, 没人接得住「暂停」: 照旧原地等恢复, 不抛。"""
+        def switch():
+            self.pause_and_resume()
+            self.task.send_key('2')
+
+        def old(char):
+            raise CharPerformTimeout('too long')
+
+        self.char.switch_next_char = switch
+        self.fight(old, lambda char: None)
+        self.keys.send_key.assert_called_once_with('2', 0.02)
+
+
+@patch('src.task.AutoCombatTask.timer_precision', Mock())
+@patch('ok.task.task.communicate', Mock())
+@patch('ok.task.TaskExecutor.communicate', Mock())
+class RealExecutorPauseTest(unittest.TestCase):
+    """真的执行器、真的等。2027-01-01 实机: 一按 F9 当场停手, 原地等恢复时框架又查一遍战斗, 再抛一次没人接,
+    执行线程死掉, 恢复以后人站着不动。"""
+
+    def test_goes_on_after_resume(self):
+        for name, action in (('当场停手', lambda task: task.next_frame()), ('按键里等完再停手', lambda task: task.send_key('r')),
+                             ('等待里', lambda task: task.sleep(0.3))):
+            with self.subTest(name):
+                self.pause_during(action)
+
+    def pause_during(self, action):
+        task, _ = make_task()
+        executor = object.__new__(TaskExecutor)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        device = SimpleNamespace(
+            interaction=Mock(), get_preferred_device=Mock(),
+            capture_method=SimpleNamespace(get_frame=lambda busy_wait=0: frame, connected=lambda: True,
+                                           width=1920, height=1080))
+        executor.__dict__.update(
+            device_manager=device, exit_event=threading.Event(), paused=False, pause_start=100, pause_end_time=0, debug_mode=False,
+            current_job=None, current_task=task, _exclusive_owner=None, scene=None, _frame=frame, lock=threading.RLock(),
+            _wake_condition=threading.Condition(), _wake_version=0, blur_overlay_processor=None, config={},
+            thread=None)
+        task.__dict__.update(_executor=executor, _enabled=True, _paused=False, skip_combat_check=False,
+                             sleep_check_interval=0.05, last_sleep_check_time=0, in_sleep_check=False)
+        task.load_chars = Mock()
+        char = Char(task, 0)
+        task.chars = [char, None, None]
+        task.get_current_char = lambda *_, **__: char
+        started, went_on, died = threading.Event(), threading.Event(), []
+
+        def steps(char):
+            if started.is_set():
+                went_on.set()
+                return
+            started.set()
+            while not executor.paused:  # 宏自己计时, 没在框架的等待里: 按下暂停以后才走到下一步
+                time.sleep(0.005)
+            action(task)
+
+        char.steps = steps
+        task.in_combat = lambda: not went_on.is_set()
+
+        def run():
+            try:
+                task.run()
+            except BaseException as error:
+                died.append(error)
+
+        executor.thread = threading.Thread(target=run, daemon=True)
+        executor.thread.start()
+        try:
+            self.assertTrue(started.wait(2))
+            time.sleep(0.1)
+            executor.pause()
+            time.sleep(0.4)
+            self.assertFalse(went_on.is_set())
+            executor.start()
+            went_on.wait(3)
+            executor.thread.join(2)
+            self.assertEqual(died, [])
+            self.assertTrue(went_on.is_set())
+            device.interaction.send_key.assert_not_called()
+        finally:
+            executor.exit_event.set()
 
 
 @patch('ok.task.task.communicate', Mock())

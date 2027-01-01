@@ -297,12 +297,15 @@ class BaseChar:
             self.do_perform()
         except CharPerformTimeout as e:
             self.task.perform_watch = None
+            self.task.precise_perform = previous_perform  # 下面的切人在这个 try 外面, 再抛 PreciseWaitPaused 没人接
             self.logger.warning(f'{self} perform hard timeout, release inputs and switch: {e}')
             self.release_inputs()
             self.on_perform_timeout()
             self.switch_next_char()
         except PreciseWaitPaused as e:
             self.logger.info(f'{self} perform stopped by pause: {e}')
+            # 这次出招到此为止。不先清掉的话, 下面等恢复时框架查战斗会再抛一次, 没人接, 执行线程就死了
+            self.task.precise_perform = previous_perform
             self.release_inputs()
             # 暂停期间停在这里 (中途停任务也从这里抛出去); 能截图了再返回, 框架重新判战斗、重新调 perform
             self.task.executor.next_frame()
