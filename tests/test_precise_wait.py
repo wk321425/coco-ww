@@ -1,4 +1,4 @@
-"""BaseChar.precise_wait: 宏用的精确等待, 不插框架的战斗判定, 停止马上生效, 暂停时松键并让宏从头来。
+"""BaseChar.precise_wait: 宏用的精确等待, 不插框架的战斗判定, 停止马上生效, 暂停时松键原地等, 恢复后接着打。
 
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 tests\\test_precise_wait.py
 """
@@ -7,11 +7,13 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ok import FinishedException, TaskDisabledException
-from src.char.BaseChar import BaseChar, PreciseWaitPaused
+from src.char.BaseChar import BaseChar
 
 
 class FakeInteraction:
@@ -27,7 +29,6 @@ class FakeExecutor:
         self.exit_event = threading.Event()
         self.debug_mode = False
         self.paused = False
-        self.pause_start = 100.0
         self.current_task = None
         self.interaction = FakeInteraction()
         self.disabled = False
@@ -47,13 +48,13 @@ class FakeExecutor:
         self.framework_sleeps += 1
 
     def next_frame(self):
-        # 真的执行器在这里一直等到解除暂停
         self.next_frames += 1
-        self.paused = False
 
     def pause(self):
         self.paused = True
-        self.pause_start = time.time()
+
+    def resume(self):
+        self.paused = False
 
 
 class FakeTask:
@@ -65,11 +66,15 @@ class FakeTask:
         self.perform_watch = None
         self.released = 0
         self.release_waits = []
+        self.resumed = []
 
     def release_held_inputs(self, wait_pause=True):
         self.released += 1
         self.release_waits.append(wait_pause)
-        return []
+        return [('mouse', 'left')]
+
+    def resume_held_inputs(self, held, seconds):
+        self.resumed.append((held, seconds))
 
 
 class MacroChar(BaseChar):
@@ -125,49 +130,49 @@ class PreciseWaitTest(unittest.TestCase):
         with self.assertRaises(FinishedException):
             self.char.precise_wait(1)
 
-    def test_outside_perform_pause_is_ignored(self):
-        # 没在 perform 里就没人接 PreciseWaitPaused, 和原来各队的 macro_wait 一样不管暂停
-        self.executor.paused = True
-        self.char.precise_wait(0.02)
-        self.assertEqual(self.task.released, 0)
+    def run_paused(self, pause, resume, sec=0.1, stopped=0.2):
+        """宏等 sec 秒, 等到一半停 stopped 秒再恢复。返回一共花了多久。"""
+        reached = []
+        begun = []
 
-    def test_pause_releases_inputs_and_perform_starts_over(self):
-        self.char.steps = [lambda c: c.precise_wait(2)]
-        later(0.02, self.executor.pause)
-        start = time.perf_counter()
-        self.char.perform()  # 不往外抛
-        self.assertLess(time.perf_counter() - start, 0.5)
-        self.assertFalse(self.char.finished, '暂停后这段宏不该接着跑完')
-        self.assertGreaterEqual(self.task.released, 1)
-        self.assertEqual(self.task.release_waits[0], False, '暂停中要马上松键, 不能等到解除暂停')
-        self.assertFalse(self.task.in_liberation)
-        self.assertEqual(self.executor.next_frames, 1, 'perform 要等到解除暂停再返回')
-        self.assertIsNone(self.task.precise_perform)
+        def wait(char):
+            later(sec / 2, lambda: (pause(), later(stopped, resume)))
+            begun.append(time.perf_counter())
+            char.precise_wait(sec)
 
-    def test_pause_that_already_ended_still_starts_over(self):
-        def paused_inside_a_key_press(char):
-            # 框架的按键函数发键前会等暂停: 暂停被它等过去了, 宏回来时已经解除
-            self.executor.pause_start += 5
-
-        self.char.steps = [paused_inside_a_key_press, lambda c: c.precise_wait(2)]
-        start = time.perf_counter()
+        self.char.steps = [lambda c: reached.append('前'), wait, lambda c: reached.append('后')]
         self.char.perform()
-        self.assertLess(time.perf_counter() - start, 0.5)
-        self.assertFalse(self.char.finished)
-        self.assertGreaterEqual(self.task.released, 1)
+        self.assertEqual(reached, ['前', '后'], '要从断开的地方接着, 不从头来')
+        self.assertTrue(self.char.finished)
+        return time.perf_counter() - begun[0]
+
+    def check_resumed(self, elapsed, sec=0.1, stopped=0.2):
+        self.assertGreaterEqual(elapsed, sec + stopped - 0.03, '停掉的时间不算, 剩下的还要等完')
+        self.assertLess(elapsed, sec + stopped + 0.3)
+        self.assertEqual(self.task.release_waits, [False], '暂停中要马上松键, 不能等到解除暂停')
+        (held, seconds), = self.task.resumed
+        self.assertEqual(held, [('mouse', 'left')], '松开的键恢复后要按回去')
+        self.assertAlmostEqual(seconds, stopped, delta=0.1)
+        self.assertTrue(self.task.in_liberation, '大招演出中暂停: 演出的标记不能动')
+
+    def test_pause_goes_on_from_where_it_stopped(self):
+        self.check_resumed(self.run_paused(self.executor.pause, self.executor.resume))
 
     def test_game_not_in_foreground_counts_as_pause(self):
-        self.executor.interaction.capturable = False
-        self.char.steps = [lambda c: c.precise_wait(2)]
-        self.char.perform()
-        self.assertFalse(self.char.finished)
-        self.assertGreaterEqual(self.task.released, 1)
+        show = lambda on: lambda: setattr(self.executor.interaction, 'capturable', on)
+        self.check_resumed(self.run_paused(show(False), show(True)))
 
     def test_task_level_pause_counts(self):
-        self.task.paused = True
-        self.char.steps = [lambda c: c.precise_wait(2)]
-        self.char.perform()
-        self.assertFalse(self.char.finished)
+        flag = lambda on: lambda: setattr(self.task, 'paused', on)
+        self.check_resumed(self.run_paused(flag(True), flag(False)))
+
+    def test_stop_while_paused(self):
+        self.executor.paused = True
+        later(0.05, lambda: setattr(self.executor, 'disabled', True))
+        self.char.steps = [lambda c: c.precise_wait(1)]
+        with self.assertRaises(TaskDisabledException):
+            self.char.perform()
+        self.assertEqual(self.task.resumed, [], '停了就别再把键按回去')
 
     def test_debug_mode_ignores_pause(self):
         self.executor.debug_mode = True
@@ -176,39 +181,12 @@ class PreciseWaitTest(unittest.TestCase):
         self.char.perform()
         self.assertTrue(self.char.finished)
 
-    def test_macro_holder_waiting_for_another_char(self):
-        # 心锁莉: 莉莉上场, 莉莉的 do_perform 交给心跑宏, 精确等待是心调的
-        holder = MacroChar(self.task)
-        on_field = MacroChar(self.task, [lambda c: holder.precise_wait(2)])
-        later(0.02, self.executor.pause)
-        on_field.perform()
-        self.assertFalse(on_field.finished)
-        self.assertGreaterEqual(self.task.released, 1)
-
-    def test_team_code_except_exception_cannot_swallow_it(self):
-        # 队伍代码里很多 except Exception 兜底; 吞掉的话宏会接着跑, 后面每次等待又马上抛, 一下不等地连按
-        reached = []
-
-        def wait_inside_broad_except(char):
-            try:
-                char.precise_wait(2)
-            except Exception:
-                pass
-            reached.append(True)
-
-        self.char.steps = [wait_inside_broad_except]
-        later(0.02, self.executor.pause)
-        self.char.perform()
-        self.assertEqual(reached, [])
-        self.assertFalse(self.char.finished)
-
     def test_stop_inside_perform_still_propagates(self):
         self.char.steps = [lambda c: c.precise_wait(2)]
         later(0.02, lambda: setattr(self.executor, 'disabled', True))
         with self.assertRaises(TaskDisabledException):
             self.char.perform()
         self.assertGreaterEqual(self.task.released, 1)
-        self.assertIsNone(self.task.precise_perform)
 
     def test_normal_perform_runs_to_the_end(self):
         self.char.steps = [lambda c: c.precise_wait(0.01), lambda c: c.precise_wait(0)]
@@ -234,9 +212,21 @@ class ReleaseHeldInputsTest(unittest.TestCase):
             def mouse_up(self, key='left'):
                 self.sent.append(('mouse', key))
 
+            def send_key_down(self, key):
+                self.sent.append(('key down', key))
+
+            def mouse_down(self, key='left'):
+                self.sent.append(('mouse down', key))
+
         class Task:
+            chars = perform_watch = None
+            _paused_seen = 0.0
             _held = BaseCombatTask._held
+            _sendinput_holders = BaseCombatTask._sendinput_holders
             release_held_inputs = BaseCombatTask.release_held_inputs
+            resume_held_inputs = BaseCombatTask.resume_held_inputs
+            catch_up_pause = BaseCombatTask.catch_up_pause
+            skip_paused_time = BaseCombatTask.skip_paused_time
             validate_key = BaseCombatTask.validate_key
 
             def __init__(self):
@@ -260,6 +250,44 @@ class ReleaseHeldInputsTest(unittest.TestCase):
         self.assertEqual(task.framework, [])
         self.assertEqual(task._held(), set())
         self.assertEqual(len(released), 2)
+
+    def test_released_keys_are_pressed_again_on_resume(self):
+        task = self.make_task()
+        task._held().update({('key', 'w'), ('mouse', 'left')})
+        held = task.release_held_inputs(wait_pause=False)
+        task.executor.interaction.sent.clear()
+        task.resume_held_inputs(held, 3)
+        self.assertEqual(sorted(task.executor.interaction.sent), [('key down', 'w'), ('mouse down', 'left')])
+        self.assertEqual(task._held(), {('key', 'w'), ('mouse', 'left')}, '按回去的也要记着, 脱战时才松得掉')
+
+    def test_sendinput_hold_is_released_and_pressed_again(self):
+        for foreground in (True, False):
+            task = self.make_task()
+            char = SimpleNamespace(si_holding=True, game_foreground=lambda: foreground)
+            task.chars = [char, None, None]
+            with patch('src.task.BaseCombatTask.send_input_left', return_value=True) as send:
+                held = task.release_held_inputs(wait_pause=False)
+                self.assertFalse(char.si_holding)
+                task.resume_held_inputs(held, 3)
+            if foreground:
+                self.assertEqual([call.args for call in send.call_args_list], [(True,), (False,)])
+                self.assertTrue(char.si_holding)
+                self.assertEqual(task.executor.interaction.sent, [])
+            else:  # 人切到别的窗口了: 系统级左键会按到那个窗口上, 改成只发给游戏
+                self.assertEqual([call.args for call in send.call_args_list], [(True,)])
+                self.assertFalse(char.si_holding)
+                self.assertEqual(task.executor.interaction.sent, [('mouse down', 'left')])
+
+    def test_paused_time_does_not_count_for_the_watchdogs(self):
+        task = self.make_task()
+        char = SimpleNamespace(last_perform=100.0, hud_seen_at=110.0)
+        never_looked = SimpleNamespace(hud_seen_at=0.0)
+        task.chars, task.perform_watch = [char, never_looked, None], (char, 100.0, 30)
+        task.executor.paused_seconds = 40.0
+        task.catch_up_pause()
+        task.catch_up_pause()  # 扣过的不再扣
+        self.assertEqual(task.perform_watch, (char, 140.0, 30))
+        self.assertEqual((char.last_perform, char.hud_seen_at, never_looked.hud_seen_at), (140.0, 150.0, 0.0))
 
     def test_default_still_uses_the_framework_functions(self):
         task = self.make_task()

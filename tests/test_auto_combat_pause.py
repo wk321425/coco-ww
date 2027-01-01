@@ -1,4 +1,4 @@
-"""自动战斗: 出招途中按过暂停, 剩下的半截丢掉、接着打循环不重跑启动轴; 每个键各算各的间隔。
+"""自动战斗: 出招途中按 F9 暂停, 恢复后从断开的地方接着打, 不从头来; 每个键各算各的间隔。
 
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 tests\\test_auto_combat_pause.py
 """
@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 
 from ok.task.TaskExecutor import TaskExecutor
-from src.char.BaseChar import BaseChar, CharPerformTimeout
+from src.char.BaseChar import BaseChar
 from src.task.AutoCombatTask import AutoCombatTask
 
 
@@ -46,200 +46,103 @@ def make_task():
 
 @patch('src.task.AutoCombatTask.timer_precision', Mock())
 @patch('ok.task.task.communicate', Mock())
-class PauseTest(unittest.TestCase):
-    def setUp(self):
-        self.task, self.executor = make_task()
-        self.keys = self.executor.interaction
-        self.char = Char(self.task, 0)
-        self.task.chars = [self.char, None, None]
-        self.task.get_current_char = lambda: self.char
-
-    def pause_and_resume(self, *_, **__):
-        """框架的按键、等待在里面原地等, 回来时暂停已经解除, 只有 pause_start 变了。"""
-        self.executor.pause_start += 10
-
-    def fight(self, *performs):
-        """每次 perform 做一段, 打完脱战。"""
-        performs = list(performs)
-        self.task.in_combat = lambda: bool(performs)
-        self.char.steps = lambda char: performs.pop(0)(char)
-        return self.task.run()
-
-    def test_key_waiting_out_a_pause_is_dropped_and_the_loop_goes_on(self):
-        def old(char):
-            self.executor.reset_scene.side_effect = self.pause_and_resume
-            self.task.send_key('r')
-
-        def again(char):
-            self.executor.reset_scene.side_effect = None
-            self.task.send_key('1')
-
-        self.assertTrue(self.fight(old, again))
-        self.keys.send_key.assert_called_once_with('1', 0.02)
-        self.assertEqual(self.char.finished, 1)
-        # 还是同一个人、没记成重开过: 持宏队伍靠这两样决定要不要重跑启动轴
-        self.assertIs(self.task.chars[0], self.char)
-        self.assertEqual(self.task._ww_task_restarted_at, 7)
-
-    def test_every_input_and_wait_stops(self):
-        for action in (lambda t: t.click(10, 10), lambda t: t.send_key('e'), lambda t: t.send_key_down('e'),
-                       lambda t: t.mouse_down(10, 10), lambda t: t.sleep(1), lambda t: t.next_frame()):
-            self.setUp()
-
-            def old(char):
-                self.pause_and_resume()
-                action(self.task)
-
-            self.fight(old, lambda char: None)
-            self.assertEqual(self.char.finished, 1)
-            for name in ('click', 'send_key', 'send_key_down', 'mouse_down'):
-                getattr(self.keys, name).assert_not_called()
-
-    def test_wait_that_spans_a_pause_stops_afterwards(self):
-        for name in ('sleep', 'next_frame'):
-            self.setUp()
-
-            def old(char):
-                getattr(self.executor, name).side_effect = self.pause_and_resume
-                self.task.sleep(1) if name == 'sleep' else self.task.next_frame()
-
-            self.fight(old, lambda char: None)
-            self.assertEqual(self.char.finished, 1)
-
-    def test_only_keys_really_pressed_are_released(self):
-        def old(char):
-            self.task.send_key_down('W')
-            self.task.mouse_down(10, 10)
-            self.executor.reset_scene.side_effect = self.pause_and_resume
-            self.task.send_key_down('e')  # 等暂停时取消的: 玩家自己可能正按着 E
-
-        self.fight(old)
-        self.keys.send_key_up.assert_called_once_with('w')
-        self.keys.mouse_up.assert_called_once_with(key='left')
-        self.assertFalse(self.task._held_inputs)
-
-    def test_team_code_except_exception_cannot_swallow_it(self):
-        def old(char):
-            self.pause_and_resume()
-            try:
-                self.task.send_key('r')
-            except Exception:
-                self.task.send_key('2')
-
-        self.fight(old)
-        self.keys.send_key.assert_not_called()
-
-    def test_animation_plays_out_before_the_action_is_dropped(self):
-        hud = [False, False, True]
-        self.task.in_team = lambda: (hud.pop(0) if len(hud) > 1 else hud[0], 0, 3)
-        frames = []
-
-        def old(char):
-            self.task.in_liberation = True
-            self.pause_and_resume()
-            while True:
-                self.task.next_frame()
-                frames.append(1)
-
-        self.fight(old)
-        self.assertEqual(len(frames), 1)
-        self.assertFalse(self.task.in_liberation)
-
-    def test_inputs_outside_a_perform_or_from_other_threads_are_left_alone(self):
-        self.pause_and_resume()
-        self.task.send_key('1')
-
-        def perform(char):
-            self.pause_and_resume()
-            other = threading.Thread(target=self.task.send_key, args=('2',))
-            other.start()
-            other.join()
-
-        self.fight(perform)
-        self.assertEqual([call.args[0] for call in self.keys.send_key.call_args_list], ['1', '2'])
-
-    def test_pause_while_a_timed_out_perform_switches_away_is_just_waited_out(self):
-        """上场超时后切人那几下不在出招里了, 没人接得住「暂停」: 照旧原地等恢复, 不抛。"""
-        def switch():
-            self.pause_and_resume()
-            self.task.send_key('2')
-
-        def old(char):
-            raise CharPerformTimeout('too long')
-
-        self.char.switch_next_char = switch
-        self.fight(old, lambda char: None)
-        self.keys.send_key.assert_called_once_with('2', 0.02)
-
-
-@patch('src.task.AutoCombatTask.timer_precision', Mock())
-@patch('ok.task.task.communicate', Mock())
 @patch('ok.task.TaskExecutor.communicate', Mock())
-class RealExecutorPauseTest(unittest.TestCase):
-    """真的执行器、真的等。2027-01-01 实机: 一按 F9 当场停手, 原地等恢复时框架又查一遍战斗, 再抛一次没人接,
-    执行线程死掉, 恢复以后人站着不动。"""
+class PauseTest(unittest.TestCase):
+    """真的执行器、真的等。宏: 按 1, 做一步 (途中暂停), 按 2。"""
 
-    def test_goes_on_after_resume(self):
-        for name, action in (('当场停手', lambda task: task.next_frame()), ('按键里等完再停手', lambda task: task.send_key('r')),
-                             ('等待里', lambda task: task.sleep(0.3))):
-            with self.subTest(name):
-                self.pause_during(action)
-
-    def pause_during(self, action):
-        task, _ = make_task()
-        executor = object.__new__(TaskExecutor)
+    def setUp(self):
+        self.task, _ = make_task()
+        self.executor = executor = object.__new__(TaskExecutor)
         frame = np.zeros((1080, 1920, 3), np.uint8)
+        self.keys = Mock()
         device = SimpleNamespace(
-            interaction=Mock(), get_preferred_device=Mock(),
+            interaction=self.keys, get_preferred_device=Mock(), supported_ratio=None,
             capture_method=SimpleNamespace(get_frame=lambda busy_wait=0: frame, connected=lambda: True,
                                            width=1920, height=1080))
         executor.__dict__.update(
-            device_manager=device, exit_event=threading.Event(), paused=False, pause_start=100, pause_end_time=0, debug_mode=False,
-            current_job=None, current_task=task, _exclusive_owner=None, scene=None, _frame=frame, lock=threading.RLock(),
-            _wake_condition=threading.Condition(), _wake_version=0, blur_overlay_processor=None, config={},
-            thread=None)
-        task.__dict__.update(_executor=executor, _enabled=True, _paused=False, skip_combat_check=False,
-                             sleep_check_interval=0.05, last_sleep_check_time=0, in_sleep_check=False)
-        task.load_chars = Mock()
-        char = Char(task, 0)
-        task.chars = [char, None, None]
-        task.get_current_char = lambda *_, **__: char
-        started, went_on, died = threading.Event(), threading.Event(), []
+            device_manager=device, exit_event=threading.Event(), paused=False, pause_start=100, pause_end_time=0,
+            paused_seconds=0.0, debug_mode=False, current_job=None, current_task=self.task, _exclusive_owner=None,
+            scene=None, _frame=frame, lock=threading.RLock(), _wake_condition=threading.Condition(), _wake_version=0,
+            blur_overlay_processor=None, config={}, thread=None)
+        self.task.__dict__.update(_executor=executor, _enabled=True, _paused=False, skip_combat_check=False,
+                                  sleep_check_interval=0.05, last_sleep_check_time=0, in_sleep_check=False)
+        self.char = Char(self.task, 0)
+        self.task.chars = [self.char, None, None]
+        self.task.get_current_char = lambda *_, **__: self.char
+        self.task.in_combat = lambda: not self.char.finished
+
+    def pressed(self):
+        return [call.args[0] for call in self.keys.send_key.call_args_list]
+
+    def pause_during(self, action, before_pause=None, stopped=0.3):
+        """宏走到 action 前 (或进去 before_pause 秒后) 暂停 stopped 秒。"""
+        ready, died, performs = threading.Event(), [], []
 
         def steps(char):
-            if started.is_set():
-                went_on.set()
-                return
-            started.set()
-            while not executor.paused:  # 宏自己计时, 没在框架的等待里: 按下暂停以后才走到下一步
-                time.sleep(0.005)
-            action(task)
+            performs.append(1)
+            self.task.send_key('1')
+            ready.set()
+            if before_pause is None:
+                while not self.executor.paused:  # 宏自己计时, 按下暂停以后才走到下一步
+                    time.sleep(0.002)
+            action(char)
+            self.task.send_key('2')
 
-        char.steps = steps
-        task.in_combat = lambda: not went_on.is_set()
+        self.char.steps = steps
 
         def run():
             try:
-                task.run()
+                self.task.run()
             except BaseException as error:
                 died.append(error)
 
-        executor.thread = threading.Thread(target=run, daemon=True)
-        executor.thread.start()
+        self.executor.thread = threading.Thread(target=run, daemon=True)
+        self.executor.thread.start()
         try:
-            self.assertTrue(started.wait(2))
-            time.sleep(0.1)
-            executor.pause()
-            time.sleep(0.4)
-            self.assertFalse(went_on.is_set())
-            executor.start()
-            went_on.wait(3)
-            executor.thread.join(2)
-            self.assertEqual(died, [])
-            self.assertTrue(went_on.is_set())
-            device.interaction.send_key.assert_not_called()
+            self.assertTrue(ready.wait(2))
+            time.sleep(before_pause or 0)
+            self.executor.pause()
+            time.sleep(stopped)
+            during = self.pressed()
+            self.executor.start()
+            self.executor.thread.join(3)
+            self.assertFalse(self.executor.thread.is_alive(), '恢复以后没接着打')
         finally:
-            executor.exit_event.set()
+            self.executor.exit_event.set()
+        self.assertEqual(died, [])
+        self.assertEqual(during, ['1'], '暂停期间不能按键')
+        self.assertEqual(len(performs), 1, '不从头来')
+        self.assertEqual(self.char.finished, 1)
+        # 没记成重开过: 持宏队伍靠它决定要不要重跑启动轴
+        self.assertEqual(self.task._ww_task_restarted_at, 7)
+
+    def test_goes_on_from_where_it_stopped(self):
+        for name, action, keys in (('按键', lambda char: self.task.send_key('r'), ['1', 'r', '2']),
+                                   ('换帧', lambda char: self.task.next_frame(), ['1', '2']),
+                                   ('框架的等待', lambda char: self.task.sleep(0.2), ['1', '2']),
+                                   ('宏的等待', lambda char: char.precise_wait(0.1), ['1', '2'])):
+            for before_pause in (None, 0.03) if name.endswith('等待') else (None,):
+                with self.subTest(name, before_pause=before_pause):
+                    self.setUp()
+                    self.pause_during(action, before_pause)
+                    self.assertEqual(self.pressed(), keys)
+
+    def test_hold_is_let_go_while_paused_and_pressed_again(self):
+        def hold(char):
+            self.task.mouse_down(10, 10)
+            char.precise_wait(0.1)
+            self.task.mouse_up()
+
+        self.pause_during(hold, before_pause=0.03)
+        calls = [name for name, _, _ in self.keys.mock_calls if name.startswith('mouse')]
+        self.assertEqual(calls, ['mouse_down', 'mouse_up', 'mouse_down', 'mouse_up'])
+        self.assertFalse(self.task._held_inputs)
+
+    def test_long_pause_is_not_a_hard_timeout(self):
+        self.char.native_perform = lambda: True
+        self.char.perform_hard_timeout = lambda: 1.5
+        self.pause_during(lambda char: self.task.sleep(0.06), stopped=1.6)
+        self.assertEqual(self.pressed(), ['1', '2'])
 
 
 @patch('ok.task.task.communicate', Mock())

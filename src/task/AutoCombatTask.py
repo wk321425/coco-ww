@@ -1,9 +1,7 @@
-import threading
 import time
 
 from ok import TriggerTask, Logger, TaskDisabledException
 from src.Labels import Labels
-from src.char.BaseChar import PreciseWaitPaused
 from src.char.CharFactory import char_names
 from src.combat.FKeyStart import F_EXTRA_LIFETIME, f_key_watcher, float_config
 from src.scene.WWScene import WWScene
@@ -28,7 +26,6 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
     owns_switch_healer_config = True
     auto_refresh_team = True
     _reset_combat_on_run = False
-    _run_thread = None  # 正在跑 run() 的线程; 别的线程按键不归下面的暂停检查管
     # F 交互提示: 上一帧的位置、上次读字的时刻、最近一次看到「吸收」的时刻
     _f_prompt_box = None
     _f_prompt_read_at = 0.0
@@ -211,44 +208,8 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         self.chars = [None, None, None]
         self.freeze_durations = []
 
-    # ---- 暂停后丢掉旧动作、按键分开限频 (来自 DogeOne 的 PR #20) ----
-
-    def drop_action_if_paused(self):
-        """角色出招途中按过暂停(F9): 这次出招剩下的按键和等待都不要了。框架的按键、等待会原地等到解除暂停再接着做,
-        不拦的话, 恢复以后还会把暂停前那半截打完。
-
-        抛 PreciseWaitPaused, 由 BaseChar.perform 接住: 松开按住的键, 解除暂停后重新判战斗、同一个人重新出招。
-        队伍和启动轴的标记都不动, 所以接着打循环, 不会从启动轴重来。
-        大招、变奏的演出还没完就先等它演完再丢, 不然队伍 HUD 藏着, 一恢复就被判脱战。
-        """
-        performing = getattr(self, 'precise_perform', None)
-        if performing is None or self._run_thread != threading.get_ident():
-            return
-        if not self.executor.blocked_by_pause() and self.executor.pause_start == performing[1]:
-            return
-        if self.in_liberation and not self.in_team()[0]:
-            return
-        performing[0].release_inputs(wait_pause=False)
-        raise PreciseWaitPaused('paused during this perform, pending action dropped')
-
-    def before_input(self, hold=None):
-        self.drop_action_if_paused()
-        super().before_input(hold)
-
-    def sleep(self, timeout):
-        self.drop_action_if_paused()
-        result = super().sleep(timeout)
-        self.drop_action_if_paused()
-        return result
-
-    def next_frame(self):
-        self.drop_action_if_paused()
-        result = super().next_frame()
-        self.drop_action_if_paused()
-        return result
-
     def check_key_interval(self, key, interval):
-        """每个键各算各的间隔, 点鼠标另算。原来共用一个: 边普攻边按大招时普攻总排在前面, 大招一下都按不出去。"""
+        """每个键各算各的间隔, 点鼠标另算 (来自 DogeOne 的 PR #20)。原来共用一个: 边普攻边按大招时普攻总排在前面, 大招一下都按不出去。"""
         if interval <= 0:
             return True
         times = self.__dict__.setdefault('_key_times', {})
@@ -274,14 +235,11 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
     def run(self):
         if self._reset_combat_on_run:
             self.reset_auto_combat('auto combat restarted')
-        self._run_thread = threading.get_ident()
         try:
             return self.run_auto_combat()
         except TaskDisabledException:
             self.reset_auto_combat('auto combat disabled')
             raise
-        finally:
-            self._run_thread = None
 
     def run_auto_combat(self):
         self.warm_up_char_features()

@@ -109,6 +109,7 @@ class TaskExecutor:
         device_manager.executor = self
         self.pause_start = time.time()
         self.pause_end_time = time.time()
+        self.paused_seconds = 0.0  # 一共暂停过多久, 计时的地方拿它把停掉的那段扣出去
         self._last_frame_time = 0
         self._snapshot_enabled = False
         self._frame_snapshot = None
@@ -526,6 +527,7 @@ class TaskExecutor:
         with self.lock:
             self._start_thread_locked()
             if self.paused:
+                self.paused_seconds += time.time() - self.pause_start
                 self.paused = False
                 communicate.executor_paused.emit(self.paused)
                 self.pause_end_time += self.pause_start - time.time()

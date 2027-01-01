@@ -21,6 +21,7 @@ from src.char.CharFactory import (
     get_char_by_pos,
 )
 from src.combat.CombatCheck import CombatCheck
+from src.combat.MacroKit import send_input_left
 from src.task import con_ring, kit_switch
 from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
 from src.task.con_ring import con_colors, con_hud_visible  # noqa: con_colors 老队伍代码从这里 import
@@ -99,6 +100,8 @@ class BaseCombatTask(CombatCheck):
             "4": 0,
             "5": 0,
         })
+
+    _paused_seen = 0.0  # 已经扣过的暂停时间 (executor.paused_seconds)
 
     def __init__(self, *args, **kwargs):
         """初始化战斗任务。
@@ -1204,7 +1207,9 @@ class BaseCombatTask(CombatCheck):
     def sleep(self, timeout):
         if self._result_seen:
             self.stop_after_fight()  # 结算页上了, 角色代码接住脱战还在等: 不陪它等
-        return super().sleep(timeout)
+        result = super().sleep(timeout)
+        self.catch_up_pause()
+        return result
 
     def stop_after_fight(self):
         """自动打本(任务写了 fight_over): 宏按键前、等大招演完的时候(BaseChar.click_liberation)看一眼打完没有,
@@ -1242,7 +1247,48 @@ class BaseCombatTask(CombatCheck):
             held = self.__dict__['_held_inputs'] = set()
         return held
 
+    def _sendinput_holders(self):
+        """用 SendInput 按着左键的持宏角色 (MacroKit.attack_down): 不在 _held 里, 暂停时也要松。"""
+        return [char for char in self.chars or () if char is not None and getattr(char, 'si_holding', False)]
+
+    def resume_held_inputs(self, held, seconds):
+        """暂停时松开的键按回去, 接着打。held: release_held_inputs 返回的; seconds: 停了多久。"""
+        interaction = self.executor.interaction
+        for kind, key in held:
+            if kind == 'sendinput':
+                # 切到别的窗口了就别用 SendInput, 会按到那个窗口上
+                if key.game_foreground() and send_input_left(False):
+                    key.si_holding = True
+                    continue
+                kind, key = 'mouse', 'left'
+            if kind == 'mouse':
+                interaction.mouse_down(key=key)
+            else:
+                interaction.send_key_down(self.validate_key(key))
+            self._held().add((kind, key))
+        self._paused_seen = getattr(self.executor, 'paused_seconds', 0.0)
+        self.skip_paused_time(seconds)
+
+    def catch_up_pause(self):
+        """框架的按键、等待、换帧里原地等过暂停: 把停掉的那段扣出去。"""
+        total = getattr(self.executor, 'paused_seconds', 0.0)
+        if total != self._paused_seen:
+            seconds, self._paused_seen = total - self._paused_seen, total
+            self.skip_paused_time(seconds)
+
+    def skip_paused_time(self, seconds):
+        """停掉的那段不算进「上场太久就换人」和持宏角色的「队伍头像太久没出现就放弃」, 不然停久一点,
+        一恢复就被当成打不下去了, 又从头来。技能冷却、增益照走: 暂停的是程序, 游戏没停。"""
+        if watch := self.perform_watch:
+            char, start, limit = watch
+            self.perform_watch = (char, start + seconds, limit)
+            char.last_perform += seconds
+        for char in self.chars or ():
+            if char is not None and getattr(char, 'hud_seen_at', 0) > 0:
+                char.hud_seen_at += seconds
+
     def before_input(self, hold=None):
+        self.catch_up_pause()
         # 真要按下去了才记: 等暂停时取消掉的那一下没按过, 记了会去松玩家自己按着的键
         if hold is not None:
             self._held().add(hold)
@@ -1273,6 +1319,11 @@ class BaseCombatTask(CombatCheck):
                         self.executor.interaction.send_key_up(self.validate_key(key))
             except Exception as e:
                 logger.debug(f'release_held_inputs {kind} {key} failed {e}')
+        if not wait_pause:
+            for char in self._sendinput_holders():
+                send_input_left(True)
+                char.si_holding = False
+                held.append(('sendinput', char))
         if held:
             logger.info(f'released held inputs {held}')
         return held
@@ -1282,6 +1333,7 @@ class BaseCombatTask(CombatCheck):
 
         大招/变奏演出里不抛(演出本身会结束, 时停也已从计时里扣掉)。
         """
+        self.catch_up_pause()
         watch = self.perform_watch
         if not watch or self.in_liberation or not self._in_combat:
             return
@@ -1407,7 +1459,9 @@ class BaseCombatTask(CombatCheck):
         if not getattr(self, 'in_sleep_check', False):
             self.check_perform_watch()
             self.check_team_changed()
-        return super().next_frame()
+        frame = super().next_frame()
+        self.catch_up_pause()
+        return frame
 
     def check_combat(self):
         """检查当前是否处于战斗状态, 如果不是则抛出异常。"""
