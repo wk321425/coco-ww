@@ -174,6 +174,7 @@ class ExecutorOperation:
         communicate.emit_draw_box(f"{key}_click",
                                   [Box(max(0, x - 10), max(0, y - 10), 20, 20, name="click", confidence=-1)],
                                   "green")
+        self.before_input()
         self.executor.interaction.click(x, y, move_back=move_back, name=name, move=move, down_time=down_time, key=key)
         if name:
             self.logger.info(f'{key}_click {name} {x, y} after_sleep {after_sleep}')
@@ -192,6 +193,12 @@ class ExecutorOperation:
 
     def right_click(self, *args, **kwargs):
         return self.click(*args, **kwargs, key="right")
+
+    def before_input(self, hold=None):
+        """Last check after any blocking frame/scene operation. Never block releases."""
+
+    def check_key_interval(self, key, interval):
+        return self.check_interval(interval)
 
     def check_interval(self, interval):
         if interval <= 0:
@@ -217,6 +224,7 @@ class ExecutorOperation:
                                   [Box(max(0, x - 10), max(0, y - 10), 20, 20, name="click", confidence=-1)], "green",
                                   frame)
         self.executor.reset_scene()
+        self.before_input(hold=('mouse', key))
         self.executor.interaction.mouse_down(x, y, name=name, key=key)
 
     def mouse_up(self, name=None, key="left"):
@@ -481,13 +489,14 @@ class ExecutorOperation:
         :return: True if sent. 如果发送返回 True。
         """
         key = self.validate_key(key)
-        if not self.check_interval(interval):
+        if not self.check_key_interval(key, interval):
             self.executor.reset_scene()
             return False
         communicate.emit_draw_box("send_key",
                                   [Box(max(0, 0), max(0, 0), 20, 20, name="send_key_" + str(key), confidence=-1)],
                                   "green")
         self.executor.reset_scene()
+        self.before_input()
         self.executor.interaction.send_key(key, down_time)
         if after_sleep > 0:
             self.sleep(after_sleep)
@@ -502,6 +511,7 @@ class ExecutorOperation:
     def send_key_down(self, key, after_sleep=0):
         key = self.validate_key(key)
         self.executor.reset_scene()
+        self.before_input(hold=('key', key.lower()))
         self.executor.interaction.send_key_down(key)
         if after_sleep > 0:
             self.sleep(after_sleep)

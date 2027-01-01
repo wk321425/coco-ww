@@ -77,6 +77,7 @@ mismatched_names = {
 class BaseCombatTask(CombatCheck):
     owns_switch_healer_config = False
     auto_refresh_team = False
+    switch_retry_seconds = None
     TEAM_CHECK_INTERVAL = 1.5
     TEAM_OLD_KEEP_THRESHOLD = 0.72
     TEAM_NEW_CONFIRM_THRESHOLD = 0.80
@@ -966,17 +967,34 @@ class BaseCombatTask(CombatCheck):
         from src.char.ShoreKeeper import ShoreKeeper
         last_click = 0
         start = time.time()
+        retry_until = None
         while True:
             if not (isinstance(switch_to, ShoreKeeper) and has_intro):
                 self.check_combat()
             self.check_team_changed()
             now = time.time()
-            _, current_index, _ = self.in_team()
+            in_team, current_index, _ = self.in_team()
+            arrived = False
+            if self.switch_retry_seconds is not None:
+                # 在 wait_switch 的 continue 之前检查。入场动画暂时藏起队伍时不补键。
+                arrived = in_team and current_index == switch_to.index
+                if not arrived:
+                    expired = now - start >= self.switch_char_time_out
+                    if not in_team and not expired:
+                        self.next_frame()
+                        continue
+                    if expired or (retry_until is not None and now >= retry_until):
+                        self._apply_intro_flags(current_char, switch_to, False)
+                        if not in_team or current_index != current_char.index:
+                            self.raise_not_in_combat('switch timed out without a reliable current character')
+                        logger.warning(f'switch timed out after {now - start:.2f}s, still on {current_char}')
+                        return
             if current_index == current_char.index:
                 self.update_lib_portrait_icon()
                 refreshed_has_intro = has_intro or current_char.is_con_full()
                 if refreshed_has_intro != has_intro:
                     has_intro = refreshed_has_intro
+                    self._apply_intro_flags(current_char, switch_to, False)
                     switch_to = self._choose_switch_target(current_char, has_intro,
                                                            target_low_con=target_low_con)
                     if not switch_to or switch_to == current_char:
@@ -989,18 +1007,25 @@ class BaseCombatTask(CombatCheck):
                 self._apply_intro_flags(current_char, switch_to, has_intro)
                 if has_intro:
                     current_char.f_break(check_f_on_switch=True)
-            if switch_to.wait_switch():
+            if not arrived and switch_to.wait_switch():
                 self.click()
                 self.sleep(0.1)
                 continue
-            if now - last_click > 0.1:
+            if not arrived and now - last_click > 0.1:
+                if self.switch_retry_seconds is not None and retry_until is None:
+                    retry_until = now + self.switch_retry_seconds
                 self.send_key(switch_to.index + 1)
                 self.sleep(0.001)
                 last_click = now
-                self.log_debug('switch not detected, send click')
-                self.click()
-                self.sleep(0.001)
-            in_team, current_index, size = self.in_team()
+                if self.switch_retry_seconds is not None:
+                    in_team, current_index, _ = self.in_team()
+                    arrived = in_team and current_index == switch_to.index
+                if not arrived and (self.switch_retry_seconds is None or in_team):
+                    self.log_debug('switch not detected, send click')
+                    self.click()
+                    self.sleep(0.001)
+            if not arrived:
+                in_team, current_index, _ = self.in_team()
             if not in_team:
                 logger.info(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
                 # if self.debug:
@@ -1204,17 +1229,14 @@ class BaseCombatTask(CombatCheck):
             held = self.__dict__['_held_inputs'] = set()
         return held
 
-    def send_key_down(self, key, after_sleep=0):
-        self._held().add(('key', str(key).lower()))
-        return super().send_key_down(key, after_sleep=after_sleep)
+    def before_input(self, hold=None):
+        # 通过暂停检查才登记。排队时被取消的按键不归脚本所有，不能替玩家松开。
+        if hold is not None:
+            self._held().add(hold)
 
     def send_key_up(self, key, after_sleep=0):
         self._held().discard(('key', str(key).lower()))
         return super().send_key_up(key, after_sleep=after_sleep)
-
-    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
-        self._held().add(('mouse', key))
-        return super().mouse_down(x, y, name=name, key=key)
 
     def mouse_up(self, name=None, key="left"):
         self._held().discard(('mouse', key))

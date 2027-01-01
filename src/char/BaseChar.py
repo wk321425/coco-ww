@@ -616,6 +616,7 @@ class BaseChar:
         last_op = 'click'
         resonance_click_time = 0
         start = time.time()
+        guard_inputs = getattr(self.task, 'guard_skill_inputs', False)
         animation_start = 0
         last_f_click = 0
         if time_out == 0:
@@ -632,6 +633,18 @@ class BaseChar:
             elif self.task.in_liberation and time.time() - start > 6:
                 self.task.in_liberation = False
                 break
+            if guard_inputs and not self.task.in_liberation:
+                visible, slot, _ = self.task.in_team()
+                if visible and slot != self.index:
+                    break
+                if not visible and not clicked:
+                    # 变奏结束前看不到角色和冷却，短等一会，别把上一段动画当成 E。
+                    if time.time() - start >= 0.25:
+                        break
+                    self.task.next_frame()
+                    continue
+                if not visible and not has_animation:
+                    break
             if has_animation:
                 if not self.task.in_team()[0]:
                     self.task.in_liberation = True
@@ -820,6 +833,44 @@ class BaseChar:
         self._echo_available = False
         self._resonance_available = False
 
+    def _wait_auto_liberation(self, start, send_click, speculative=False):
+        """声骸变身时 R 可能短暂变暗。仍是本人且图标连续两帧重新亮起才补一次。"""
+        task = self.task
+        confirm_until = time.time() + (0.1 if speculative else 0.4)
+        recent_echo = 0 <= start - self.last_echo < 1.6
+        retry_until = 0 if speculative else start + (1.8 if recent_echo else 0.95)
+        bright_frames = 0
+        while True:
+            visible, slot, _ = task.in_team()
+            if not visible:
+                # 一帧识别失败不能算开大，否则会误记 CD 并开始连发 F。
+                task.next_frame()
+                visible, slot, _ = task.in_team()
+                if not visible:
+                    return True
+                bright_frames = 0
+            if slot != self.index or not task._in_combat or not task.use_liberation:
+                return False
+            now = time.time()
+            if retry_until and self.has_cd('liberation'):
+                # 见过 CD 就只等演出，不因下一帧读数抖动误按二段。
+                retry_until = 0
+            if now >= confirm_until:
+                if now >= retry_until:
+                    return False
+                if self.current_liberation() >= 0.08 and self.liberation_available():
+                    bright_frames += 1
+                else:
+                    bright_frames = 0
+                if bright_frames >= 2:
+                    self.logger.info('R relit without animation, retry once')
+                    self.send_liberation_key()
+                    retry_until = 0
+                    confirm_until = time.time() + 0.4
+            elif send_click:
+                self.click_with_interval()
+            task.next_frame()
+
     def click_liberation(self, con_less_than=-1, send_click=False, wait_if_cd_ready=0.1,
                          animation_min_duration=0, click_f=True):
         """尝试点击并释放共鸣解放。
@@ -843,8 +894,15 @@ class BaseChar:
         start = time.time()
         last_click = 0
         clicked = False
+        auto_retry = getattr(self.task, 'guard_skill_inputs', False)
         if not self.task.in_liberation:
             while self.liberation_available():  # clicked and still in team wait for animation
+                if auto_retry:
+                    visible, slot, _ = self.task.in_team()
+                    if not visible:
+                        break
+                    if slot != self.index:
+                        return False
                 self.logger.debug(f'click_liberation liberation_available click')
                 if send_click:
                     self.click(interval=0.1)
@@ -863,8 +921,12 @@ class BaseChar:
                     return False
                 self.task.next_frame()
             if clicked:
-                if self.task.wait_until(lambda: not self.task.in_team()[0], time_out=0.4,
-                                        post_action=self.click_with_interval if send_click else None):
+                if auto_retry:
+                    animated = self._wait_auto_liberation(start, send_click)
+                else:
+                    animated = self.task.wait_until(lambda: not self.task.in_team()[0], time_out=0.4,
+                                                    post_action=self.click_with_interval if send_click else None)
+                if animated:
                     self.task.in_liberation = True
                     self.logger.debug(f'not in_team successfully casted liberation')
                 else:
@@ -874,10 +936,19 @@ class BaseChar:
             else:
                 start = time.time()
                 while not self.has_cd('liberation') and time.time() - start < wait_if_cd_ready:
+                    if auto_retry:
+                        visible, slot, _ = self.task.in_team()
+                        if not visible or slot != self.index:
+                            return False
                     self.send_liberation_key(after_sleep=0.05)
-                    if self.task.wait_until(lambda: not self.task.in_team()[0], time_out=0.1):
+                    if auto_retry:
+                        animated = self._wait_auto_liberation(start, False, speculative=True)
+                    else:
+                        animated = self.task.wait_until(lambda: not self.task.in_team()[0], time_out=0.1)
+                    if animated:
                         self.task.in_liberation = True
                         self.logger.debug(f'not in_team successfully casted liberation')
+                        break
                 if not self.task.in_liberation:
                     return False
         start = time.time()

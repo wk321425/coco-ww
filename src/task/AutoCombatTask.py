@@ -1,3 +1,4 @@
+import threading
 import time
 
 from ok import TriggerTask, Logger, TaskDisabledException
@@ -22,10 +23,18 @@ ABSORB_PROMPT_WINDOW = 1.0
 F_PROMPT_REREAD_INTERVAL = 0.5
 
 
+class _RestartAutoCombat(BaseException):
+    """Only caught by run(). Team macros commonly catch and ignore Exception."""
+
+
 class AutoCombatTask(BaseCombatTask, TriggerTask):
     owns_switch_healer_config = True
     auto_refresh_team = True
     _reset_combat_on_run = False
+    _axis_thread = None
+    _axis_pause_start = None
+    guard_skill_inputs = True
+    switch_retry_seconds = 2.0
     # F 交互提示: 上一帧的位置、上次读字的时刻、最近一次看到「吸收」的时刻
     _f_prompt_box = None
     _f_prompt_read_at = 0.0
@@ -176,6 +185,8 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         self.has_lavitator = self.find_one('edge_levitator', threshold=0.65)
         self._in_combat = True
         now = time.time()
+        # 只在框架确认这次物理 F 是新战斗时放开起手，处决和吸收不算。
+        self._ww_task_restarted_at = now
         self._f_grace_since = now
         self._f_grace_log = now
         # find_one 要排在中键前面: click() 结尾会 reset_scene(), 排后面就得多等一帧
@@ -185,6 +196,14 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         self.scene.set_in_combat()
         self.log_info(f'enter combat by physical F {self.has_lavitator}')
         return True
+
+    def target_enemy(self, wait=True, time_out=None, check_health=False):
+        # 仅限交战中的 Boss。沿用矩阵的限频补锁，不在技能中间阻塞等锁定。
+        if (wait and check_health and self._in_combat and self.in_team()[0]
+                and self.boss_still_alive()):
+            self.keep_target_locked()
+            return True
+        return super().target_enemy(wait=wait, time_out=time_out, check_health=check_health)
 
     def enable(self):
         # 打开自动战斗之前按的 F 不算
@@ -208,6 +227,60 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         self.chars = [None, None, None]
         self.freeze_durations = []
 
+    def _reset_axis(self, reason):
+        self.release_held_inputs(wait_pause=False)
+        self._axis_pause_start = self.executor.pause_start
+        # 不用恢复时间吞掉玩家刚按下的新 F。
+        self._f_consumed = max(self._f_consumed, self._axis_pause_start)
+        self._ww_task_restarted_at = time.time()
+        self.perform_watch = self.precise_perform = None
+        self._result_seen = False
+        self.combat_start = 0
+        self._relock_at = 0.0
+        self.team_hud = (0.0, 0.0, 0.0)
+        self.last_click_time = 0
+        self._key_times = {}
+        self.reset_auto_combat(reason)
+        self.executor.reset_scene(check_enabled=False)
+        logger.info(f'auto combat axis reset: {reason}')
+
+    def _check_axis(self):
+        # reset_scene / sleep 可能等到恢复后才返回，单看 paused 会漏掉一次完整的暂停。
+        if self._axis_thread != threading.get_ident():
+            return
+        if (self.executor.paused or self.executor.pause_start != self._axis_pause_start
+                or self._reset_combat_on_run):
+            self.release_held_inputs(wait_pause=False)
+            raise _RestartAutoCombat()
+
+    def before_input(self, hold=None):
+        self._check_axis()
+        super().before_input(hold)
+
+    def check_key_interval(self, key, interval):
+        if interval <= 0:
+            return True
+        # 普攻、E、R、切人分别限频。保留同一个键原来的节流语义。
+        times = self.__dict__.setdefault('_key_times', {})
+        now = time.monotonic()
+        key = key.lower()
+        if key in times and now - times[key] < interval:
+            return False
+        times[key] = now
+        return True
+
+    def sleep(self, timeout):
+        self._check_axis()
+        result = super().sleep(timeout)
+        self._check_axis()
+        return result
+
+    def next_frame(self):
+        self._check_axis()
+        result = super().next_frame()
+        self._check_axis()
+        return result
+
     def warm_up_char_features(self):
         if self.char_features_warmed_up:
             return
@@ -221,13 +294,24 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         logger.info(f'warm_up_char_features loaded {len(char_names)} character templates')
 
     def run(self):
-        if self._reset_combat_on_run:
-            self.reset_auto_combat('auto combat restarted')
+        if self._axis_pause_start is None:
+            self._axis_pause_start = self.executor.pause_start
+        if self._reset_combat_on_run or self._axis_pause_start != self.executor.pause_start:
+            self._reset_axis('auto combat restarted')
+        self._axis_thread = threading.get_ident()
         try:
-            return self.run_auto_combat()
+            self._check_axis()
+            result = self.run_auto_combat()
+            self._check_axis()
+            return result
+        except _RestartAutoCombat:
+            self._reset_axis('auto combat interrupted')
+            return False
         except TaskDisabledException:
-            self.reset_auto_combat('auto combat disabled')
+            self._reset_axis('auto combat disabled')
             raise
+        finally:
+            self._axis_thread = None
 
     def run_auto_combat(self):
         self.warm_up_char_features()
@@ -257,6 +341,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                     self.reset_auto_combat('current char none')
                     return ret
                 current_char.perform()
+                self._check_axis()
             except TeamChangedException as e:
                 logger.info(f'auto_combat_task_team_changed {int(time.time() - combat_start)} {e}')
                 BaseCombatTask.combat_end(self)
@@ -269,6 +354,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                 logger.info(f'auto_combat_task_out_of_combat {int(time.time() - combat_start)} {e}')
                 break
         if ret:
+            self._check_axis()
             self.combat_end()
             self.switch_healer()
         return ret
