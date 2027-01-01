@@ -151,7 +151,7 @@ class Game:
             confirm_list=self.confirm_list, close_list=self.close_list,
             handle_dialog=lambda confirm: self.clicks.append('确认框') or self.go(self.after.pop(0)) or True)
         task.aid_names = MatrixTask.aid_names
-        for name in ('use_aid', 'fill_aid', 'drop_aid', 'check_aid', 'aid_not_full', 'keep_aid', 'take_aid_plan',
+        for name in ('put_in', 'click_card', 'use_aid', 'fill_aid', 'drop_aid', 'check_aid', 'aid_not_full', 'keep_aid', 'take_aid_plan',
                      'settle_table_aids', 'with_table_aid'):
             setattr(task, name, getattr(MatrixTask, name).__get__(task))
 

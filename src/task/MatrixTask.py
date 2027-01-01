@@ -191,6 +191,11 @@ BOOST_ENTRY_TEXT = BOOSTS_TITLE_RE  # 险境强袭页右下的入口; 12-14 实�
 SUB_TITLE_TEXT = re.compile(r'稳态协议|穩態協議|奇点扩张|奇點擴張')
 NEXT_TEXT = re.compile(r'下一队伍|下一隊伍')
 NEXT_TRIES = 3  # 点了「下一队伍」没换页, 一共点几次
+CARD_TRIES = 3  # 选人的列表里点一张卡没反应, 一共点几下
+CARD_WAIT = 0.7  # 点完过 0.8 秒还没变, 再看这么久才补点: 点一下进队、再点一下出队, 变得晚的不能急着再点
+GO_TRIES = 3  # 编队页点「前往」没反应, 一共点几次
+GO_WAIT = 4.0  # 点完过 2 秒还停在编队页, 再等这么久才补点
+SAME_TEAM = 'same team'  # select_members、change_members 返回的「怎么再试」: 点击没点上, 这一队重新编一次
 BACK_TRIES = 3  # 重打时每一步(回打过的位置路上的、成绩确认框)没反应一共点几次
 BACK_WAIT = 5.0  # 点一次等换页几秒(实机点完两秒多就换好了)
 RESULT_RETURN_TEXT = re.compile(r'^\s*返回\s*$')
@@ -1063,12 +1068,16 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.settle_table_aids(number, index)
         if not self.scanned:
             self.free_held_aid()
-        job, reason, recheck = None, '', 0
-        for _attempt in range(4):
+        job, reason, again_same = None, '', 0
+        for _attempt in range(5):
             filled = sum(1 for member in self.read_circles() if member is not None)
             if not self.open_list():
                 reason = '打不开角色编队页'
-                break
+                again_same += 1
+                if again_same > 1 or self.read_page().kind != PAGE_TEAM:
+                    break
+                self.log_info(f'{label}: {reason}, 再开一次')
+                continue
             if not self.scanned:
                 self.scan_list()
                 self.note_unlisted()
@@ -1092,18 +1101,14 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 self.log_info(f'{label}: 从模板角色里选 ' + '、'.join(
                     member_zh(name) + (f'(自己 {self.levels[name]} 级)' if name in self.levels else '')
                     for name in job.order if name in templates))
-            ok, reason, again = self.select_members(job.order, filled)
-            if ok and not self.confirm_list():
-                ok, reason, again = False, '点了确定没回到编队页', False
-            elif not ok:
-                self.close_list()
-            if ok:
-                ok, reason = self.check_circles(job)
-                recheck += not ok
-                again = not ok and recheck <= 1  # 圆圈对不上: 同一队重编一次, 还不对就停
+            ok, reason, again = self.change_members(job, filled)
             if ok:
                 break
-            self.log_info(f'{label}: {reason}' + (', 换一队再试' if again else ''))
+            retry = ', 换一队再试'
+            if again == SAME_TEAM:  # 没点上、圆圈对不上: 同一队重编一次, 还不行就停
+                again_same += 1
+                again, retry = again_same <= 1, ', 这一队重新编一次'
+            self.log_info(f'{label}: {reason}' + (retry if again else ''))
             job = None
             if not again:
                 break
@@ -1119,6 +1124,19 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.record(job, '失败', reason)
             return None
         return job
+
+    def change_members(self, job, filled):
+        """在角色编队页把人换成 job 这队, 点「确定」回编队页, 核对圆圈。返回 (成没成, 原因, 怎么再试), 同 select_members。"""
+        ok, reason, again = self.select_members(job.order, filled)
+        if not ok:
+            self.close_list()
+            return False, reason, again
+        if not self.confirm_list():
+            if self.read_page().kind == PAGE_LIST:  # 已经回到编队页就不按: esc 会把编队页也关掉
+                self.close_list()
+            return False, '点了确定没回到编队页', SAME_TEAM
+        ok, reason = self.check_circles(job)
+        return ok, reason, False if ok else SAME_TEAM
 
     def open_list(self):
         """编队页点圆圈(第一个没反应点第二个) → 角色编队页。"""
@@ -1308,7 +1326,8 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
 
     def select_members(self, order, filled=3):
         """在角色编队页把队里的人换成 order: 先在「角色选择」页签拿掉原来在队里的(金框卡, 模板卡也排在这里),
-        再按一二三号位的顺序点; 要用模板的人切到「模板角色」页签去点。返回 (成没成, 原因, 换一队再试有没有用)。"""
+        再按一二三号位的顺序点; 要用模板的人切到「模板角色」页签去点。返回 (成没成, 原因, 怎么再试):
+        True 换一队, SAME_TEAM 这一队重新编(点击没点上, 人没问题), False 不用再试。"""
         names = self.heads.all_names()
         missing = [name for name in order if not self.heads.has(name)]
         if missing:
@@ -1316,13 +1335,13 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             return False, '没有这些角色的头像素材: ' + '、'.join(member_zh(name) for name in missing), True
         templates = self.templates_for(order)
         if not self.switch_tab(TAB_OWN):
-            return False, '切不到「角色选择」页签', False
+            return False, '切不到「角色选择」页签', SAME_TEAM
         if not self.clear_selection(filled):
-            return False, '拿不掉原来队里的人', False
+            return False, '拿不掉原来队里的人', SAME_TEAM
         for name in order:
             tab = TAB_TEMPLATE if name in templates else TAB_OWN
             if not self.switch_tab(tab):
-                return False, f'切不到「{TAB_LABELS[tab]}」页签', False
+                return False, f'切不到「{TAB_LABELS[tab]}」页签', SAME_TEAM
             hit, _frame = self.find_card_scrolling(name, names)
             if hit is None:
                 if tab == TAB_OWN and self.probe_for(name, names):
@@ -1334,11 +1353,38 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 return False, f'{member_zh(name)}疲劳用光了', True
             if not hit.selected:
                 logger.info(f'matrix formation: click {name} at ({hit.x:.0f},{hit.y:.0f}) score {hit.score:.2f}')
-                self.click(hit.x, hit.y, after_sleep=0.8)
-                after, _frame = self.find_card_scrolling(name, names)
-                if after is None or not after.selected:
-                    return False, f'点{member_zh(name)}的卡没进队', False
+                if not self.put_in(name, hit, names):
+                    return False, f'点{member_zh(name)}的卡没进队', SAME_TEAM
         return True, '', False
+
+    def put_in(self, name, hit, names):
+        """点列表里 name 的卡(find_card_scrolling 找到的 hit)让他进队。返回进没进。"""
+        def look():
+            card, _frame = self.find_card_scrolling(name, names)
+            return (False, None) if card is None else (card.selected, (card.x, card.y))
+
+        return self.click_card((hit.x, hit.y), look, f'{member_zh(name)}的卡')
+
+    def click_card(self, point, look, label):
+        """点选人列表里的一张卡, 等它变成选中的。look() 返回 (选中没有, 这张卡现在的点击点, 找不到了是 None)。
+        没选中就是游戏没收到那一下, 补点, 一共 CARD_TRIES 下(2027-01-01 反馈: 游戏在最前面、手又动着鼠标时,
+        二十几下漏了 5 下, 只点一次就停掉整个自动矩阵)。返回选中没有。"""
+        for number in range(1, CARD_TRIES + 1):
+            if number > 1:
+                self.log_info(f'{label}没点上, 再点一次(第 {number} 次)')
+            self.click(*point, after_sleep=0.8)
+            deadline = time.time() + CARD_WAIT
+            while True:
+                selected, where = look()
+                if selected:
+                    return True
+                if where is None:
+                    return False
+                if time.time() >= deadline:
+                    break
+                self.sleep(0.2)
+            point = where
+        return False
 
     def clear_selection(self, expected):
         """拿掉列表里在队里的卡(金框), 一般都在列表最上面。拿掉一张重看一次(列表可能重排);
@@ -1406,10 +1452,12 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                     return False
                 tried += 1
                 crop = card_crop(frame, card)
-                self.click(card.x, card.y, after_sleep=0.8)
+                point = (card.x, card.y)
+                selected = self.click_card(point, lambda: (is_selected_card(
+                    self.next_frame(), card.card_left / k, card.card_top / k), point), '认不出的卡')
                 shown = self.detail_member()
-                selected = is_selected_card(self.next_frame(), card.card_left / k, card.card_top / k)
-                if shown is not None and crop is not None and self.heads.learn(shown, crop):
+                # 没点上的时候右边写的还是上一个人: 不能拿这张卡面记成他
+                if selected and shown is not None and crop is not None and self.heads.learn(shown, crop):
                     self.log_info(f'记下了{member_zh(shown)}现在的卡面(列表里认不出的皮肤)')
                 logger.info(f'matrix probe: card at ({card.x:.0f},{card.y:.0f}) is {shown}, selected={selected}')
                 if shown == target:
@@ -1809,9 +1857,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             if reason:
                 return reason
             if not hit.selected:
-                self.click(hit.x, hit.y, after_sleep=0.8)
-                after, _frame = self.find_card_scrolling(name, names)
-                if after is None or not after.selected:
+                if not self.put_in(name, hit, names):
                     return f'{member_zh(name)}选不上'
         if not self.confirm_list(PAGE_BUFF):
             return '选完人没回到特殊回路'
@@ -1868,15 +1914,22 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         return None
 
     def click_go(self):
-        """编队页右下「前往」(真开打, 扣疲劳)。先确认还在编队页。"""
-        if self.read_page().kind != PAGE_TEAM:
-            return False
-        buttons = self.ocr(*GO_BOX, match=GO_TEXT, name='matrix_go')
-        if buttons:
-            self.click_box(buttons[0], after_sleep=2)
-        else:
-            self.click_relative(*GO_POINT, after_sleep=2)
-        return True
+        """编队页右下「前往」(真开打, 扣疲劳)。每次都先确认还在编队页才点; 点完一直停在编队页就是游戏没收到那一下,
+        再点, 一共 GO_TRIES 次(2027-01-01 反馈: 没点动, 干等一分钟进场再停掉)。返回点上没有。"""
+        for number in range(1, GO_TRIES + 1):
+            if self.read_page().kind != PAGE_TEAM:
+                return number > 1  # 点过以后换页了: 点上了
+            if number > 1:
+                self.log_info(f'「前往」没点上, 再点一次(第 {number} 次)')
+            buttons = self.ocr(*GO_BOX, match=GO_TEXT, name='matrix_go')
+            if buttons:
+                self.click_box(buttons[0], after_sleep=2)
+            else:
+                self.click_relative(*GO_POINT, after_sleep=2)
+            if self.wait_page(lambda page: page.kind != PAGE_TEAM, time_out=GO_WAIT) is not None:
+                return True
+        self.log_info(f'「前往」点了 {GO_TRIES} 次都还在编队页')
+        return False
 
     def start_dialog(self):
         """点了前往可能弹确认框(没核对过写什么): 不是重置/清空之类就确认。"""
@@ -2790,18 +2843,17 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         # 结算页总积分 = 开打前总积分 − 这个位置原来的记录 + 这一局(核对得分用); 当前队伍得分读不出用记着的
         self.slot_record = current if current is not None and current >= RECORDED_MIN else round(slot.best_score)
         ok, reason = self.check_circles(job)
-        if not ok:
+        for last in (False, True):  # 没点上、圆圈对不上: 重新编一次
+            if ok:
+                break
             filled = sum(1 for member in self.read_circles() if member is not None)
-            if not self.open_list():
-                ok, reason = False, '打不开角色编队页'
+            if self.open_list():
+                ok, reason, again = self.change_members(job, filled)
             else:
-                ok, reason, _again = self.select_members(job.order, filled)
-                if ok and not self.confirm_list():
-                    ok, reason = False, '点了确定没回到编队页'
-                elif not ok:
-                    self.close_list()
-                if ok:
-                    ok, reason = self.check_circles(job)
+                ok, reason, again = False, '打不开角色编队页', SAME_TEAM
+            if ok or last or again != SAME_TEAM or self.read_page().kind != PAGE_TEAM:
+                break
+            self.log_info(f'{slot.label}: {reason}, 这一队重新编一次')
         if ok:
             ok, reason = self.set_modes(job)
         if ok:

@@ -56,7 +56,7 @@ from src.task.MatrixTask import (  # noqa: E402
     BUFF_TITLE_BOX, CLOSE_REF, DIALOG_CANCEL_POINT, FAILED_SWITCH, FILL_RESTART_LIMIT,
     LIST_CONFIRM_POINT, MAIN_ROW_CLICK_X, OVERWRITE_CANCEL_POINT, OVERWRITE_CONFIRM_POINT, PRE_FIGHT_WAIT,
     RESTART_LIMIT, RESULT_READ_INTERVAL, RESULT_SETTLE_TIME, SKIPPED_NEXT, SKIPPED_POPUP, START_CHECK_TIME,
-    START_PRESSES, MatrixTask, SlotRun,
+    SAME_TEAM, START_PRESSES, MatrixTask, SlotRun,
 )
 from src.task.TowerTask import TowerTask  # noqa: E402
 from src.task.WastesTask import WastesTask  # noqa: E402
@@ -853,7 +853,7 @@ class SetupTeamTest(unittest.TestCase):
             return ok, reason, again
 
         task.select_members = select_members
-        return bind(task, *LEVEL_METHODS, 'remaining_teams', 'table_rows'), calls
+        return bind(task, *LEVEL_METHODS, 'remaining_teams', 'table_rows', 'change_members'), calls
 
     def test_table_is_followed(self):
         """按配队表打奇点扩张: 上表上那一队(编队页读到第 4 队); 设了「总积分到多少就停」要强的先上: 只照手选的。"""
@@ -964,6 +964,39 @@ class SetupTeamTest(unittest.TestCase):
         task.fatigue.update({'Changli': 0, 'Zhezhi': 0, 'Yinlin': 0, 'Taoqi': 0})
         self.assertIsNone(MatrixTask.setup_team(task, 1))
         self.assertEqual(self.steps(calls), ['esc', ('奇点扩张 第 4 队', '失败', '剩下的人凑不出队')])
+
+    def test_missed_clicks_form_the_same_team_again(self):
+        """点击没点上(点的人没进队、页签切不到、确定没点动、列表没打开): 同一队重新编一次, 还不行才停(2027-01-01 反馈)。"""
+        missed = (False, '点折枝的卡没进队', SAME_TEAM, {})
+        task, calls = self.make([missed, (True, '', False, {})])
+        self.assertIs(MatrixTask.setup_team(task, 1).candidate, ICE)
+        self.assertEqual(self.steps(calls), [('select', ICE.order), 'esc', ('select', ICE.order), '确定',
+                                             ('modes', ICE.order), ('buff', ICE.order)])
+        self.assertIn(('log', '奇点扩张 第 4 队: 点折枝的卡没进队, 这一队重新编一次'), calls)
+        task, calls = self.make([missed, missed])
+        self.assertIsNone(MatrixTask.setup_team(task, 1))
+        self.assertEqual(self.steps(calls), [('select', ICE.order), 'esc'] * 2 + [
+            ('奇点扩张 第 4 队', '失败', '点折枝的卡没进队')])
+        # 重新编的那次发现有人疲劳用光: 照样换一队
+        task, calls = self.make([missed, (False, '珂莱塔疲劳用光了', True, {'Carlotta': 0}), (True, '', False, {})])
+        self.assertIs(MatrixTask.setup_team(task, 1).candidate, ELEC)
+
+    def test_missed_confirm_and_list(self):
+        """「确定」没点动: 还在角色编队页才按 esc(已经回到编队页再按会把它也关掉), 再重新编一次; 列表没打开也再开一次。"""
+        for page, back in ((PAGE_LIST, ['esc']), (PAGE_TEAM, [])):
+            task, calls = self.make([(True, '', False, {})] * 2)
+            answers, pages = iter([False, True]), iter([PAGE_TEAM, page])
+            task.confirm_list = lambda: calls.append('确定') or next(answers)
+            task.read_page = lambda: Page(next(pages))
+            self.assertIs(MatrixTask.setup_team(task, 1).candidate, ICE)
+            self.assertEqual(self.steps(calls), [('select', ICE.order), '确定', *back, ('select', ICE.order), '确定',
+                                                 ('modes', ICE.order), ('buff', ICE.order)])
+        for opened, formed in (([False, True], True), ([False, False], False)):
+            task, calls = self.make([(True, '', False, {})])
+            answers = iter(opened)
+            task.open_list = lambda: next(answers)
+            self.assertEqual(MatrixTask.setup_team(task, 1) is not None, formed)
+        self.assertEqual(self.steps(calls), [('奇点扩张 第 4 队', '失败', '打不开角色编队页')])
 
     def test_low_level_members(self):
         """没练的(卡上自己的等级低于 90): 默认上场从模板角色里选(日志写出来); 设成不上场就换一队。"""
@@ -1297,6 +1330,36 @@ class ArenaTest(unittest.TestCase):
         self.assertIsNone(self.arena([], [240.0] * 100000))  # 计时停着: 还没开打
         self.assertIsNone(self.arena([], [239.0, 238.0], hud=False))  # 没有队伍 HUD: 不读计时
 
+    def go(self, pages, buttons=True):
+        """pages: 每次看到的页面(最后一个一直是它)。返回 (点上没有, 点了几次, 日志)。"""
+        pages, state, clicks, logs = list(pages), {}, [], []
+
+        def read_page():
+            state['page'] = pages.pop(0) if len(pages) > 1 else pages[0]
+            return Page(state['page'])
+
+        def wait_page(predicate, time_out=0):
+            page = read_page()
+            return page if predicate(page) else None
+
+        task = SimpleNamespace(
+            read_page=read_page, wait_page=wait_page, ocr=lambda *args, **kwargs: [text('前往')] if buttons else [],
+            click_box=lambda box, after_sleep=0: clicks.append((state['page'], box.name)), log_info=logs.append,
+            click_relative=lambda x, y, after_sleep=0: clicks.append((state['page'], '位置')))
+        return MatrixTask.click_go(task), clicks, logs
+
+    def test_click_go_until_the_page_changes(self):
+        """「前往」没点动(2027-01-01 反馈: 停在编队页干等一分钟): 还在编队页就再点, 最多 3 次; 换页了就不再点。"""
+        click = (PAGE_TEAM, '前往')
+        self.assertEqual(self.go([PAGE_TEAM, PAGE_UNKNOWN]), (True, [click], []))
+        done, clicks, logs = self.go([PAGE_TEAM, PAGE_TEAM, PAGE_TEAM, PAGE_DIALOG])
+        self.assertEqual((done, clicks, logs), (True, [click] * 2, ['「前往」没点上, 再点一次(第 2 次)']))
+        # 刚等完就换页了: 点上了, 不再点
+        self.assertEqual(self.go([PAGE_TEAM, PAGE_TEAM, PAGE_UNKNOWN]), (True, [click], []))
+        done, clicks, logs = self.go([PAGE_TEAM])
+        self.assertEqual((done, len(clicks), logs[-1]), (False, 3, '「前往」点了 3 次都还在编队页'))
+        self.assertEqual(self.go([PAGE_LIST]), (False, [], []))  # 本来就不在编队页: 一下都不点
+
     RESULT_TEXTS = [text('队伍得分', y=0.2), text('6264', y=0.25), text('当前总积分', y=0.3), text('182814', y=0.35)]
 
     def fight(self, arena, walked=True, result_page=True, deaths=(), menu=True, total_before=None, over=False,
@@ -1576,8 +1639,10 @@ class SwitchWatchTest(unittest.TestCase):
 class SelectMembersTest(unittest.TestCase):
     """编队点人: 先在「角色选择」页签拿掉原来的人, 再按号位顺序点; 要用模板的人切到「模板角色」页签去点。"""
 
-    def run_select(self, order, levels=None, chosen=(), found=None, low=LOW_TEMPLATE):
+    def run_select(self, order, levels=None, chosen=(), found=None, low=LOW_TEMPLATE, missed=0, late=0):
+        """missed: 游戏漏掉头几下点卡; late: 点了以后再看几眼才变成选中。"""
         calls, selected = [], set()
+        lost, pending = iter([True] * missed), {}
         state = {'tab': TAB_OWN, 'last': None}
 
         def switch_tab(tab):
@@ -1589,41 +1654,95 @@ class SelectMembersTest(unittest.TestCase):
             state['last'] = name
             if found is not None and (name, state['tab']) not in found:
                 return None, None
+            key = (name, state['tab'])
+            if key in pending:
+                pending[key] -= 1
+                if pending[key] <= 0:
+                    del pending[key]
+                    selected.symmetric_difference_update({key})
             return SimpleNamespace(name=name, x=1.0, y=2.0, score=0.9, insufficient=False,
                                    selected=(name, state['tab']) in selected), None
 
         def click(x, y, after_sleep=0):
-            calls.append(('click', state['last'], state['tab']))
-            selected.add((state['last'], state['tab']))
+            key = (state['last'], state['tab'])
+            calls.append(('click', *key))
+            if next(lost, False):
+                return
+            if late:
+                pending[key] = late
+            else:
+                selected.symmetric_difference_update({key})  # 点一下进队, 再点一下出队
 
         task = SimpleNamespace(
             heads=SimpleNamespace(all_names=lambda: [], has=lambda name: True), banned=set(), fatigue={},
             levels=dict(levels or {}), chosen=tuple(chosen), config=level_config(low=low), **LEVEL_ATTRS,
             switch_tab=switch_tab, clear_selection=lambda expected: calls.append('clear') or True,
             find_card_scrolling=find_card_scrolling, click=click, probe_for=lambda name, names: False,
-            log_info=lambda message: None)
-        bind(task, 'level_line', 'low_policy', 'templates_for')
-        return MatrixTask.select_members(task, order), calls, task.banned
+            log_info=lambda message: None, sleep=lambda seconds: None)
+        bind(task, 'level_line', 'low_policy', 'templates_for', 'put_in', 'click_card')
+        with mock.patch('src.task.MatrixTask.CARD_WAIT', 0.05 if late else 0):
+            result = MatrixTask.select_members(task, order)
+        self.in_team = {name for name, _tab in selected}
+        return result, calls, task.banned
+
+    def test_missed_click_is_repeated(self):
+        """点了没进队(2027-01-01 反馈: 游戏在最前面时点击会漏): 补点, 一共 3 下; 还不行就让上面把这一队重新编。"""
+        order, click = ('Douling', 'Lumi'), ('click', 'Douling', TAB_OWN)
+        for missed in (1, 2):
+            result, calls, _banned = self.run_select(order, missed=missed)
+            self.assertEqual(result, (True, '', False))
+            self.assertEqual(calls.count(click), missed + 1)
+            self.assertEqual(self.in_team, set(order))
+        result, calls, banned = self.run_select(order, missed=3)
+        self.assertEqual(result, (False, '点卜灵的卡没进队', SAME_TEAM))
+        self.assertEqual((calls.count(click), banned), (3, set()))  # 人没问题: 不排除他
+
+    def test_late_selection_is_not_clicked_off(self):
+        """选中得晚: 多看几眼, 不急着再点(再点就把人拿掉了)。"""
+        result, calls, _banned = self.run_select(('Douling', 'Lumi'), late=3)
+        self.assertEqual(result, (True, '', False))
+        self.assertEqual([call for call in calls if call[0] == 'click'],
+                         [('click', 'Douling', TAB_OWN), ('click', 'Lumi', TAB_OWN)])
+        self.assertEqual(self.in_team, {'Douling', 'Lumi'})
+
+    def test_tab_or_old_team_stuck(self):
+        """页签切不到、原来的人拿不掉也是没点上: 这一队重新编。"""
+        for tab, cleared, reason in ((None, True, '切不到「角色选择」页签'), (TAB_OWN, False, '拿不掉原来队里的人')):
+            task = SimpleNamespace(heads=SimpleNamespace(all_names=lambda: [], has=lambda name: True),
+                                   templates_for=lambda order: (), switch_tab=lambda want: want == tab,
+                                   clear_selection=lambda expected: cleared)
+            self.assertEqual(MatrixTask.select_members(task, ('Douling',)), (False, reason, SAME_TEAM))
 
     def test_probe_opens_the_card_it_wants(self):
-        """挨个点认不出的卡找人: 告诉 unknown_cards 找的是谁(像他的卡不跳过), 点开是他就留着。"""
-        clicks, asked = [], []
+        """挨个点认不出的卡找人: 告诉 unknown_cards 找的是谁(像他的卡不跳过), 点开是他就留着。
+        一直没点上: 右边写的还是上一个人, 不拿这张卡面记成他。"""
+        point = (868.0, 386.0)
+        self.assertEqual(self.run_probe([True]), (True, [point], ['Aemeath']))
+        self.assertEqual(self.run_probe([False, True]), (True, [point] * 2, ['Aemeath']))
+        self.assertEqual(self.run_probe([False] * 3), (False, [point] * 3, []))
+
+    def run_probe(self, selected):
+        """selected: 每次看那张卡选中没有。返回 (进队没有, 点了哪, 记了谁的卡面)。"""
+        clicks, asked, learned = [], [], []
         card = SimpleNamespace(x=868.0, y=386.0, card_left=778.0, card_top=276.0)
         task = SimpleNamespace(
-            width=2560, heads=SimpleNamespace(learn=lambda name, crop: False), list_layout=None,
+            width=2560, heads=SimpleNamespace(learn=lambda name, crop: learned.append(name)), list_layout=None,
             target_element=lambda name: None, scroll_list_to_top=lambda: None, next_frame=lambda: None,
             page_list_down=lambda frame: False, click=lambda x, y, after_sleep=0: clicks.append((x, y)),
             detail_member=lambda: 'Aemeath', log_info=lambda message: None)
+        bind(task, 'click_card')
 
         def unknown(*args, target=None, **kwargs):
             asked.append(target)
             return [card]
 
         with mock.patch('src.task.MatrixTask.unknown_cards', side_effect=unknown), \
-                mock.patch('src.task.MatrixTask.card_crop', return_value=None), \
-                mock.patch('src.task.MatrixTask.is_selected_card', return_value=True):
-            self.assertTrue(MatrixTask.probe_for(task, 'Aemeath', []))
-        self.assertEqual((asked, clicks), (['Aemeath'], [(868.0, 386.0)]))
+                mock.patch('src.task.MatrixTask.card_crop', return_value=np.zeros((2, 2, 3))), \
+                mock.patch('src.task.MatrixTask.CARD_WAIT', 0), \
+                mock.patch('src.task.MatrixTask.is_selected_card', side_effect=selected):
+            done = MatrixTask.probe_for(task, 'Aemeath', [])
+        self.assertEqual(asked, ['Aemeath'])
+        return done, clicks, learned
 
     def test_template_member_from_its_tab(self):
         result, calls, _banned = self.run_select(('Douling', 'Lumi', 'Xiangliyao'), levels={'Lumi': 1, 'Douling': 90})
@@ -2939,6 +3058,26 @@ class RetryStepsTest(unittest.TestCase):
         self.assertEqual(run((16662, 2787)), (16662, 2787))
         self.assertEqual(run((16662, None)), (16662, 2787))  # 读不出用记着的
         self.assertEqual(run((None, 0)), (None, 2787))
+
+    def test_setup_retry_forms_again(self):
+        """重打的位置上没点上也重新编一次; 人用不了(疲劳用光、找不到)不重编。"""
+        def run(outcomes):
+            outcomes, steps = iter(outcomes), []
+            task = bind(SimpleNamespace(
+                name='自动矩阵', info_set=lambda *args: None, read_left_panel=lambda: (16662, 2787),
+                check_circles=lambda job: ('确定' in steps, '圆圈对不上'), read_circles=lambda: (None, None, None),
+                open_list=lambda: steps.append('打开') or True, close_list=lambda: steps.append('esc'),
+                confirm_list=lambda: steps.append('确定') or True, read_page=lambda: Page(PAGE_TEAM),
+                select_members=lambda order, filled: next(outcomes), set_modes=lambda job: (True, ''),
+                set_buff=lambda job, retry=False: (True, ''), capture=lambda tag: None,
+                log_info=lambda message: None), 'setup_retry', 'change_members')
+            slot = self.slot(score=2787)
+            return task.setup_retry(slot.best_job, slot) is not None, steps
+
+        missed = (False, '点卜灵的卡没进队', SAME_TEAM)
+        self.assertEqual(run([missed, (True, '', False)]), (True, ['打开', 'esc', '打开', '确定']))
+        self.assertEqual(run([missed, missed]), (False, ['打开', 'esc'] * 2))
+        self.assertEqual(run([(False, '卜灵疲劳用光了', True)]), (False, ['打开', 'esc']))
 
 
 class MatrixModesTest(unittest.TestCase):
