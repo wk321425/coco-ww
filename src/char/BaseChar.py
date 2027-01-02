@@ -376,12 +376,15 @@ class BaseChar:
         """硬超时后、切人前的清理, 子类可重置自己的状态机。"""
         pass
 
-    def release_inputs(self):
-        """松开战斗任务自己按住的键/鼠标, 防止超时/异常后角色一直蓄力或一直往前跑。"""
+    def release_inputs(self, wait_pause=True):
+        """松开战斗任务自己按住的键/鼠标, 防止超时/异常后角色一直蓄力或一直往前跑。
+
+        wait_pause=False: 暂停中也马上松。程序自己不用, 工坊里有的队伍代码被打断时会这么调, 别删。
+        """
         task = self.task
         try:
             if hasattr(task, 'release_held_inputs'):
-                task.release_held_inputs()
+                task.release_held_inputs(wait_pause=wait_pause)
             else:
                 task.mouse_up()
         except Exception as e:

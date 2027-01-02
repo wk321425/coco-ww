@@ -125,6 +125,13 @@ class PreciseWaitTest(unittest.TestCase):
             self.char.precise_wait(2)
         self.assertLess(time.perf_counter() - start, 0.5)
 
+    def test_team_codes_can_release_without_waiting_for_the_pause(self):
+        """工坊里的月琳莫、秧千穗被打断时调 release_inputs(wait_pause=False), 参数去掉过一次, 一调就报错。"""
+        self.char.release_inputs()
+        self.char.release_inputs(wait_pause=False)
+        self.assertEqual(self.task.release_waits, [True, False])
+        self.assertFalse(self.task.in_liberation)
+
     def test_app_exit_raises_finished(self):
         self.executor.exit_event.set()
         with self.assertRaises(FinishedException):
