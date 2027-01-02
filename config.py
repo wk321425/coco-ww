@@ -12,7 +12,7 @@ from src.task.task_icons import task_icon
 
 # 版本号前两位跟鸣潮的游戏版本, 末位接着以前的往下编, 不从 0 开始 (鸣潮 4.0: v2.0.10 之后是 v4.0.11)
 # coco-ww 自己的版本号; 程序底子是上游 ok-wuthering-waves v3.8.0 (ok-script 3.0.5b7), 之后的角色和功能适配自己做
-version = "v4.0.18"
+version = "v4.0.19"
 base_version = "v3.8.0"
 
 
